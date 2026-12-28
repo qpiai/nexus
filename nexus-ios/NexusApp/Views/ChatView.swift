@@ -17,6 +17,11 @@ struct ChatView: View {
                 inputBar
             }
             .background(NexusTheme.background)
+            .onAppear { viewModel.restore(modelKey: appState.selectedModelFile) }
+            .onChange(of: appState.selectedModelFile) { _, newKey in
+                viewModel.clearChat()
+                viewModel.restore(modelKey: newKey)
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -28,7 +33,7 @@ struct ChatView: View {
                             tpsIndicator
                         }
                         Button {
-                            viewModel.clearChat()
+                            viewModel.clearChat(modelKey: appState.selectedModelFile)
                         } label: {
                             Image(systemName: "arrow.counterclockwise")
                                 .font(.system(size: 14, weight: .medium))

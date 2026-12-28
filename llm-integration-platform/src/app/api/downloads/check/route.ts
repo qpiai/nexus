@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
+import { findRelease } from '@/lib/releases';
+
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
@@ -7,6 +9,10 @@ const CACHE_TTL_MS = 60_000;
 const cache = new Map<string, { ok: boolean; at: number }>();
 
 async function probe(url: string): Promise<boolean> {
+  if (url.startsWith('/releases/')) return Boolean(findRelease(url.slice('/releases/'.length)));
+  // Only probe the configured release host — never arbitrary URLs (server-side request forgery).
+  const base = process.env.NEXT_PUBLIC_RELEASES_BASE || 'https://github.com/qpiai/nexus/releases/download/clients-v3';
+  if (!url.startsWith(base.replace(/\/$/, '') + '/')) return false;
   const hit = cache.get(url);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.ok;
 

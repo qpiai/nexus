@@ -1,7 +1,10 @@
 'use client';
 
+import Link from 'next/link';
+
 import { useState, useEffect, FormEvent, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
+import { SettingsTabs } from '@/components/settings-tabs';
 import { Header } from '@/components/header';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -169,6 +172,12 @@ export default function AdminPage() {
   return (
     <div className="min-h-screen flex flex-col">
       <Header title="Admin" subtitle="Platform Management" />
+      <SettingsTabs />
+      <div className="px-4 md:px-6 pt-4 max-w-6xl mx-auto">
+        <Link href="/admin/providers" className="inline-flex items-center gap-2 rounded-lg border border-white/[0.08] px-3 py-1.5 text-sm hover:bg-accent/40">
+          AI providers &amp; fallback order →
+        </Link>
+      </div>
       <main className="flex-1 p-4 md:p-6 lg:p-8 max-w-5xl mx-auto w-full space-y-6">
         {/* Stats Cards */}
         {stats && (

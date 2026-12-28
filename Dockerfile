@@ -6,7 +6,7 @@
 # ============================================================
 
 # ---------- Stage 1 — Builder ----------
-FROM node:20-slim AS builder
+FROM node:22-slim AS builder
 
 WORKDIR /build
 
@@ -23,7 +23,7 @@ COPY llm-integration-platform/ .
 RUN npm run build
 
 # ---------- Stage 2 — Runtime ----------
-FROM node:20-slim
+FROM node:22-slim
 
 WORKDIR /app
 

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useCallback, Suspense } from 'react';
+import { StudioTabs } from '@/components/section-tabs';
 import { useSearchParams } from 'next/navigation';
 import { Header } from '@/components/header';
 import { Bot, Brain, Layers } from 'lucide-react';
@@ -34,6 +35,7 @@ function PipelineContent() {
   return (
     <>
       <Header title="Pipeline" subtitle="Build, train & optimize models" />
+      <StudioTabs />
       <div className="px-4 md:px-6 lg:px-8 pt-4">
         {/* Tab Bar */}
         <div className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.03] border border-white/[0.06] w-fit">

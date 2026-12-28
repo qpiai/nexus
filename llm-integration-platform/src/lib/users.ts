@@ -87,8 +87,9 @@ export function verifyPassword(user: User, password: string): boolean {
   if (!user.passwordHash) return false;
   const [salt, storedHash] = user.passwordHash.split(':');
   if (!salt || !storedHash) return false;
-  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
-  return hash === storedHash;
+  const hash = crypto.scryptSync(password, salt, 64);
+  const stored = Buffer.from(storedHash, 'hex');
+  return stored.length === hash.length && crypto.timingSafeEqual(hash, stored);
 }
 
 export function createUser(
@@ -188,12 +189,33 @@ export function updateUserPassword(id: string, newPasswordHash: string): void {
 }
 
 /** Ensure a default admin account exists. Called on first login attempt. */
+/**
+ * First-run bootstrap: only when there are NO users at all.
+ * Password comes from ADMIN_PASSWORD, otherwise a random one is generated and printed once
+ * to the server log. There is no built-in default password.
+ */
 export function ensureAdminUser(): void {
-  const users = loadUsers();
-  // Check if an "admin" account with password already exists
-  const adminByName = users.find(u => u.name.toLowerCase() === 'admin' && u.passwordHash);
-  if (adminByName) return;
+  if (loadUsers().length > 0) return;
 
-  // Create a dedicated admin account (login: admin / qpiai-nexus)
-  createUser('admin@nexus.local', 'qpiai-nexus', 'admin', 'local', undefined, 'admin');
+  const fromEnv = (process.env.ADMIN_PASSWORD || '').trim();
+  const password = fromEnv.length >= 8 ? fromEnv : crypto.randomBytes(18).toString('base64url');
+  createUser('admin@nexus.local', password, 'admin', 'local', undefined, 'admin');
+
+  if (fromEnv.length >= 8) {
+    console.log('[auth] Created initial admin account "admin" using ADMIN_PASSWORD.');
+  } else {
+    console.log(
+      '\n[auth] ================================================================\n' +
+      '[auth] Created initial admin account.\n' +
+      '[auth]   username: admin\n' +
+      `[auth]   password: ${password}\n` +
+      '[auth] Shown once — change it under Profile → Change Password.\n' +
+      '[auth] ================================================================\n'
+    );
+  }
+}
+
+/** Public self-registration is off unless ALLOW_SIGNUP=true. Admins can still create users. */
+export function isSignupAllowed(): boolean {
+  return (process.env.ALLOW_SIGNUP || '').trim().toLowerCase() === 'true';
 }

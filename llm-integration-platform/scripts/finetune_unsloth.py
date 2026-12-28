@@ -281,6 +281,106 @@ def make_callback_class():
     return UnslothProgressCallback
 
 
+# ---------------------------------------------------------------------------------------------------------
+# Fallback engine: plain Transformers + PEFT. Used for text models when Unsloth is not installed, so that
+# training works out of the box on any machine that has torch, transformers and peft. Written against
+# stable APIs only (no TRL trainer arguments, which change between releases).
+# ---------------------------------------------------------------------------------------------------------
+def _make_plain_engine():
+    class PlainLanguageModel:
+        """Mimics the two Unsloth calls this script makes (from_pretrained, get_peft_model)."""
+
+        @staticmethod
+        def from_pretrained(model_name, max_seq_length=2048, load_in_4bit=False, dtype=None, **_):
+            import torch
+            from transformers import AutoModelForCausalLM, AutoTokenizer
+            cuda = torch.cuda.is_available()
+            tok = AutoTokenizer.from_pretrained(model_name)
+            if tok.pad_token is None:
+                tok.pad_token = tok.eos_token
+            kwargs = {}
+            if load_in_4bit:
+                try:
+                    import bitsandbytes  # noqa: F401
+                    from transformers import BitsAndBytesConfig
+                    kwargs["quantization_config"] = BitsAndBytesConfig(
+                        load_in_4bit=True, bnb_4bit_quant_type="nf4",
+                        bnb_4bit_compute_dtype=torch.bfloat16, bnb_4bit_use_double_quant=True)
+                except Exception:
+                    emit("warning", "4-bit loading needs the bitsandbytes library, which is not installed. "
+                                    "Using standard LoRA in 16-bit instead (same result, a little more memory).")
+            if cuda:
+                kwargs["device_map"] = {"": 0}
+            want = torch.bfloat16 if cuda else torch.float32
+            try:
+                model = AutoModelForCausalLM.from_pretrained(model_name, dtype=want, **kwargs)
+            except TypeError:
+                model = AutoModelForCausalLM.from_pretrained(model_name, torch_dtype=want, **kwargs)
+            model.config.use_cache = False
+            return model, tok
+
+        @staticmethod
+        def get_peft_model(model, r=16, lora_alpha=32, lora_dropout=0.05, bias="none", **_):
+            from peft import LoraConfig, get_peft_model
+            if getattr(model, "is_loaded_in_4bit", False):
+                from peft import prepare_model_for_kbit_training
+                model = prepare_model_for_kbit_training(model)
+            cfg = LoraConfig(r=r, lora_alpha=lora_alpha, lora_dropout=lora_dropout, bias=bias,
+                             target_modules="all-linear", task_type="CAUSAL_LM")
+            model = get_peft_model(model, cfg)
+            return model
+
+    return PlainLanguageModel
+
+
+def train_plain_sft(model, tokenizer, dataset, args, run_output, callback_cls, has_gpu):
+    """SFT with the stock HF Trainer on a dataset that has a 'text' column. Returns the final training loss."""
+    import inspect
+    from transformers import Trainer, TrainingArguments, DataCollatorForLanguageModeling
+
+    def tok(batch):
+        return tokenizer(batch["text"], truncation=True, max_length=args.max_seq_length)
+
+    tokenized = dataset.map(tok, batched=True, remove_columns=dataset.column_names)
+    kw = dict(
+        output_dir=run_output,
+        per_device_train_batch_size=args.batch_size,
+        gradient_accumulation_steps=max(1, 16 // max(1, args.batch_size)),
+        num_train_epochs=args.epochs,
+        learning_rate=args.learning_rate,
+        logging_steps=5,
+        save_strategy="no",
+        bf16=has_gpu,
+        fp16=False,
+        lr_scheduler_type="cosine",
+        optim="adamw_torch",
+        report_to="none",
+        seed=42,
+        dataloader_num_workers=0,
+    )
+    params = inspect.signature(TrainingArguments.__init__).parameters
+    if "warmup_ratio" in params:
+        kw["warmup_ratio"] = 0.1
+    elif "warmup_steps" in params:
+        kw["warmup_steps"] = 0.1          # a float below 1 means a ratio in newer releases
+    targs = TrainingArguments(**{k: v for k, v in kw.items() if k in params})
+    collator = DataCollatorForLanguageModeling(tokenizer, mlm=False)
+    trainer = Trainer(model=model, args=targs, train_dataset=tokenized, data_collator=collator,
+                      callbacks=[callback_cls()])
+    result = trainer.train()
+    return getattr(result, "training_loss", None)
+
+
+def merge_and_save(model, tokenizer, out_dir):
+    """Merge LoRA weights into the base model and save (works with Unsloth and plain PEFT models)."""
+    if hasattr(model, "save_pretrained_merged"):
+        model.save_pretrained_merged(out_dir, tokenizer, save_method="merged_16bit")
+    else:
+        merged = model.merge_and_unload()
+        merged.save_pretrained(out_dir)
+        tokenizer.save_pretrained(out_dir)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Unsloth Finetuning (SFT / GRPO)")
     parser.add_argument("--model", required=True, help="HuggingFace repo ID")
@@ -325,6 +425,7 @@ def main():
 
     load_in_4bit = args.finetuning_type == "qlora"
     is_vlm = args.vlm
+    ENGINE = "unsloth"
 
     if is_vlm:
         # ---- VLM: Load with FastVisionModel ----
@@ -332,7 +433,7 @@ def main():
         try:
             from unsloth import FastVisionModel
         except ImportError as e:
-            emit("error", f"Failed to import FastVisionModel: {e}. Is unsloth[vision] installed?")
+            emit("error", "Fine-tuning vision models needs the Unsloth library, which is not installed here. Text models work without it.")
             sys.exit(1)
 
         try:
@@ -375,8 +476,14 @@ def main():
         try:
             from unsloth import FastLanguageModel
         except ImportError as e:
-            emit("error", f"Failed to import Unsloth: {e}. Is it installed in the finetune venv?")
-            sys.exit(1)
+            if args.training_mode != "sft":
+                emit("error", "GRPO training needs the Unsloth library, which is not installed here. "
+                              "Choose \"Learn from examples (SFT)\" instead, or install Unsloth in the finetune environment.")
+                sys.exit(1)
+            emit("warning", "Unsloth is not installed, so Nexus is using its built-in trainer (Transformers + PEFT). "
+                            "Results are the same; it may be a little slower.")
+            FastLanguageModel = _make_plain_engine()
+            ENGINE = "peft"
 
         try:
             model, tokenizer = FastLanguageModel.from_pretrained(
@@ -645,6 +752,9 @@ def main():
             result = trainer.train()
             last_loss = result.training_loss if hasattr(result, 'training_loss') else None
 
+        elif args.training_mode == "sft" and ENGINE == "peft":
+            last_loss = train_plain_sft(model, tokenizer, dataset, args, run_output, CallbackClass, has_gpu)
+
         elif args.training_mode == "sft":
             from trl import SFTTrainer, SFTConfig
 
@@ -748,7 +858,7 @@ def main():
         elif args.merge_adapters and args.finetuning_type in ("lora", "qlora"):
             emit("progress", "Merging LoRA adapters and saving...", 0.96)
             merged_dir = run_output + "_merged"
-            model.save_pretrained_merged(merged_dir, tokenizer, save_method="merged_16bit")
+            merge_and_save(model, tokenizer, merged_dir)
             merged = True
             output_path = merged_dir
             emit("progress", "Model merged and saved", 0.98)

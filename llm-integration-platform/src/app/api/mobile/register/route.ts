@@ -1,6 +1,10 @@
+import { updateFor } from '@/lib/releases';
+import { adviseEngine } from '@/lib/engine-advice';
 import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
 import { getUserFromRequest, createDeviceToken } from '@/lib/auth';
+import { sanitizeProfile, type DeviceProfile } from '@/lib/device-profile';
+import { markDevicesDirty } from '@/lib/device-store';
 
 export const dynamic = 'force-dynamic';
 
@@ -18,6 +22,8 @@ interface DeviceRegistration {
     gpuMemoryMB?: number;
   };
   status: 'online' | 'offline' | 'busy';
+  /** Measured capabilities reported by the client (Phase 2). */
+  profile?: DeviceProfile;
   registeredAt: number;
   lastSeen: number;
   deployedModels: string[];
@@ -84,6 +90,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
   }
   const { name, platform, hardware, deviceId } = body;
+  const profile = sanitizeProfile(body.profile);
 
   if (!name || !platform || !hardware) {
     return NextResponse.json(
@@ -111,8 +118,10 @@ export async function POST(req: NextRequest) {
     existing.name = name;
     existing.platform = platform;
     existing.hardware = hardware;
+    if (profile) existing.profile = profile;
     existing.status = 'online';
     existing.lastSeen = Date.now();
+    markDevicesDirty();
 
     // Generate a device token for ongoing auth
     const deviceToken = await createDeviceToken(user.userId, existing.id);
@@ -121,6 +130,7 @@ export async function POST(req: NextRequest) {
       id: existing.id,
       token: deviceToken,
       message: `Device ${name} reconnected`,
+      update: updateFor(existing.profile?.os, existing.profile?.appVersion),
       wsEndpoint: `/api/mobile/ws?deviceId=${existing.id}`,
     });
   }
@@ -133,6 +143,7 @@ export async function POST(req: NextRequest) {
     name,
     platform,
     hardware,
+    ...(profile ? { profile } : {}),
     status: 'online',
     registeredAt: Date.now(),
     lastSeen: Date.now(),
@@ -140,6 +151,7 @@ export async function POST(req: NextRequest) {
   };
 
   deviceRegistry.set(id, device);
+  markDevicesDirty();
 
   // Generate a long-lived device token
   const deviceToken = await createDeviceToken(user.userId, id);
@@ -149,6 +161,7 @@ export async function POST(req: NextRequest) {
     token: deviceToken,
     message: `Device ${name} registered to ${user.email || user.userId}`,
     wsEndpoint: `/api/mobile/ws?deviceId=${id}`,
+    update: updateFor(device.profile?.os, device.profile?.appVersion),
   });
 }
 
@@ -160,7 +173,7 @@ export async function GET(req: NextRequest) {
 
   // Check offline status before returning
   const now = Date.now();
-  const OFFLINE_TIMEOUT_MS = 60000; // 60 seconds
+  const OFFLINE_TIMEOUT_MS = 180000; // 3 minutes: idle phones report about once a minute
   deviceRegistry.forEach((device) => {
     if (device.status !== 'offline' && (now - device.lastSeen) > OFFLINE_TIMEOUT_MS) {
       device.status = 'offline';
@@ -172,5 +185,5 @@ export async function GET(req: NextRequest) {
     .filter(d => user.role === 'admin' || d.userId === user.userId)
     .sort((a, b) => b.lastSeen - a.lastSeen);
 
-  return NextResponse.json({ devices });
+  return NextResponse.json({ devices: devices.map(d => ({ ...d, engineAdvice: adviseEngine(d.profile as never) })) });
 }

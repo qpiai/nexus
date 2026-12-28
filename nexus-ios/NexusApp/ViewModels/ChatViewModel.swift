@@ -56,6 +56,7 @@ final class ChatViewModel {
 
             await MainActor.run {
                 self.isGenerating = false
+                self.persist(modelKey: appState.selectedModelFile)
                 self.reportMetrics(appState: appState)
             }
         }
@@ -161,7 +162,26 @@ final class ChatViewModel {
         )
     }
 
-    func clearChat() {
+    // MARK: - History
+
+    /// Saves the conversation (system prompt excluded) so it is still there next time this model opens.
+    func persist(modelKey: String?) {
+        guard let key = modelKey, !key.isEmpty else { return }
+        let turns = messages.filter { $0.role != .system }.map { ChatHistoryStore.Turn(role: $0.role.rawValue, content: $0.content) }
+        ChatHistoryStore.save(modelKey: key, turns: turns)
+    }
+
+    /// Puts the previous conversation with this model back, unless a conversation is already on screen.
+    func restore(modelKey: String?) {
+        guard let key = modelKey, !key.isEmpty, !isGenerating, messages.filter({ $0.role != .system }).isEmpty else { return }
+        let turns = ChatHistoryStore.load(modelKey: key)
+        for t in turns {
+            if let role = ChatMessage.Role(rawValue: t.role) { messages.append(ChatMessage(role: role, content: t.content)) }
+        }
+    }
+
+    func clearChat(modelKey: String? = nil) {
+        if let key = modelKey { ChatHistoryStore.clear(modelKey: key) }
         messages = [ChatMessage(role: .system, content: "You are a helpful AI assistant.")]
         tokenCount = 0
         tokensPerSec = 0

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createToken, COOKIE_NAME, TOKEN_MAX_AGE } from '@/lib/auth';
-import { findUserByGoogleId, findUserByEmail, createUser, updateLastLogin, linkGoogleId } from '@/lib/users';
+import { findUserByGoogleId, findUserByEmail, createUser, updateLastLogin, linkGoogleId, isSignupAllowed } from '@/lib/users';
 
 export const dynamic = 'force-dynamic';
 
@@ -84,6 +84,9 @@ export async function GET(request: NextRequest) {
         linkGoogleId(existingUser.id, googleId);
         user = existingUser;
       } else {
+        if (!isSignupAllowed()) {
+          return NextResponse.redirect(new URL('/login?error=Sign-up+is+disabled', baseUrl));
+        }
         // Create new Google user
         user = createUser(email, null, name, 'google', googleId);
       }

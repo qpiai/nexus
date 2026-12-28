@@ -49,6 +49,11 @@ import com.nexus.v7.agent.*
 import com.nexus.v7.agent.tools.*
 import com.nexus.v7.api.NexusApiClient
 import com.nexus.v7.engine.LlamaEngine
+import com.nexus.v7.core.ChatPrefs
+import com.nexus.v7.core.Doc
+import com.nexus.v7.core.DocError
+import com.nexus.v7.core.DocReader
+import com.nexus.v7.core.Ui
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collect
 import okhttp3.*
@@ -69,6 +74,7 @@ class ChatActivity : AppCompatActivity() {
         const val EXTRA_MODEL_METHOD = "model_method"
         const val EXTRA_AUTH_TOKEN = "auth_token"
         const val EXTRA_IS_VLM = "is_vlm"
+        const val EXTRA_PENDING_PICTURE = "pending_picture"
         const val MODE_ON_DEVICE = "on_device"
         const val MODE_SERVER = "server"
     }
@@ -109,6 +115,8 @@ class ChatActivity : AppCompatActivity() {
 
     // VLM image attachment
     private var attachButton: Button? = null
+    private var micButton: Button? = null
+    private var micView: View? = null
     private var imagePreviewBar: LinearLayout? = null
     private var imagePreviewThumb: ImageView? = null
     private var imagePreviewName: TextView? = null
@@ -116,14 +124,58 @@ class ChatActivity : AppCompatActivity() {
     private var pendingImageBitmap: Bitmap? = null
     private var pendingImageName: String = ""
 
-    data class ChatMessage(val role: String, var content: String, var imageBitmap: Bitmap? = null)
+    data class ChatMessage(val role: String, var content: String, var imageBitmap: Bitmap? = null, var shown: String? = null)
 
     private val messages = mutableListOf<ChatMessage>()
+    private val historyStore by lazy { ChatHistoryStore(this) }
+
+    private fun historyKey(): String = modelFile.ifEmpty { intent.getStringExtra(EXTRA_MODEL_PATH) ?: "" }
+
+    private fun persistChat() {
+        if (historyKey().isEmpty()) return
+        historyStore.save(historyKey(), messages.map { ChatHistoryStore.Turn(it.role, it.content, it.shown) })
+    }
+
+    /** Puts the previous conversation with this model back on screen. */
+    private fun restoreChat() {
+        val turns = historyStore.load(historyKey())
+        if (turns.isEmpty()) { showSuggestions(); return }
+        for (t in turns) { messages.add(ChatMessage(t.role, t.content, null, t.shown)); addMessageBubble(t.role, t.shown ?: t.content) }
+        addSystemMessage("Restored your previous conversation.")
+        scrollToBottom()
+    }
+
+    /** Ask first (the saved conversation is deleted), then start fresh. */
+    private fun confirmClear() {
+        if (isGenerating) return
+        if (messages.isEmpty()) { showSuggestions(); return }
+        AlertDialog.Builder(this, R.style.Theme_NexusV7).setTitle("Start a new chat?")
+            .setMessage("This chat is cleared from your phone.")
+            .setPositiveButton("New chat") { _, _ -> newConversation() }.setNegativeButton("Keep", null).show()
+    }
+
+    private fun newConversation() {
+        if (isGenerating) return
+        messages.clear(); historyStore.clear(historyKey()); messagesContainer.removeAllViews(); removeAttachments()
+        val engine = llamaEngine
+        if (engine != null && modelLoaded) scope.launch { try { engine.setSystemPrompt(systemPrompt) } catch (_: Exception) {} }
+        showSuggestions()
+    }
     private var currentCall: Call? = null
     private var isGenerating = false
 
     private var llamaEngine: LlamaEngine? = null
     private var modelLoaded = false
+    /** On-device: the vision add-on (mmproj) is loaded, so pictures can be attached. */
+    private var deviceVision = false
+    /** Exact numbers for the last answer (from llama.cpp on the phone, or the server's metrics event). */
+    private var exactTokens: Long = -1
+    private var exactTps: Double = -1.0
+    private var exactPromptTokens: Long = -1
+    private val chatPrefs by lazy { ChatPrefs(this) }
+    private val systemPrompt: String get() = chatPrefs.systemPrompt()
+    private var pendingDoc: Doc? = null
+    private var suggestionsView: View? = null
 
     // Agent mode
     private var agentMode = false
@@ -153,6 +205,14 @@ class ChatActivity : AppCompatActivity() {
 
     private val cameraPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) launchCamera()
+    }
+
+    private val docLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) attachDocument(uri) }
+    private val speechLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        if (r.resultCode == Activity.RESULT_OK) {
+            val t = r.data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+            if (!t.isNullOrBlank()) { inputField.setText((inputField.text.toString() + " " + t).trim()); inputField.setSelection(inputField.text.length) }
+        }
     }
 
     private var cameraImageCapture: ImageCapture? = null
@@ -194,6 +254,7 @@ class ChatActivity : AppCompatActivity() {
         if (inferenceMode == MODE_SERVER) {
             if (serverUrl.isEmpty()) { finish(); return }
             buildUI(modelName)
+            restoreChat()
             statusText.text = "Connected to server"
             statusText.setTextColor(0xFF34D399.toInt())
             sendButton.isEnabled = true
@@ -203,6 +264,7 @@ class ChatActivity : AppCompatActivity() {
         } else {
             val modelPath = intent.getStringExtra(EXTRA_MODEL_PATH) ?: run { finish(); return }
             buildUI(modelName)
+            restoreChat()
             loadModelViaJNI(modelPath)
         }
     }
@@ -213,101 +275,48 @@ class ChatActivity : AppCompatActivity() {
             setBackgroundColor(0xFF080A12.toInt())
         }
 
-        // ── HEADER BAR ──
+        // ── HEADER BAR ── back · model (tap to switch) · new chat · menu
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(0xFF0A0D18.toInt())
-            setPadding(dp(14), dp(14), dp(16), dp(14))
+            setPadding(dp(4), dp(6), dp(8), dp(6))
         }
+        header.addView(Ui.iconButton(this, "\u2190", "Back", 44) { finish() })
 
-        header.addView(ImageButton(this).apply {
-            setImageResource(R.drawable.ic_back)
-            setBackgroundColor(0x00000000)
-            setPadding(dp(4), dp(4), dp(10), dp(4))
-            setOnClickListener { finish() }
-        })
-
-        val modelTitle = TextView(this).apply {
-            text = modelName; textSize = 16f; setTextColor(0xFFF0F0F5.toInt())
-            setTypeface(null, Typeface.BOLD); isSingleLine = true
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { showModelPicker() }
         }
-        modelTitle.post {
-            val w = modelTitle.paint.measureText(modelTitle.text.toString())
-            if (w > 0) {
-                modelTitle.paint.shader = LinearGradient(0f, 0f, w, 0f,
-                    intArrayOf(0xFFF0F0F5.toInt(), 0xFF7B9FC7.toInt()), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
-                modelTitle.invalidate()
-            }
-        }
-        header.addView(modelTitle)
-
-        // VLM badge
-        if (isVLM) {
-            header.addView(TextView(this).apply {
-                text = "VLM"; textSize = 10f; setTextColor(0xFFFFFFFF.toInt())
-                background = ContextCompat.getDrawable(this@ChatActivity, R.drawable.badge_vlm_bg)
-                setPadding(dp(8), dp(3), dp(8), dp(3))
-                setTypeface(null, Typeface.BOLD)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = dp(6) }
-            })
-        }
-
-        // Mode badge
-        val modeBadge = if (inferenceMode == MODE_ON_DEVICE) "On-Device" else "Cloud"
-        val badgeColor = if (inferenceMode == MODE_ON_DEVICE) 0xFF34D399.toInt() else 0xFF7B9FC7.toInt()
-        header.addView(TextView(this).apply {
-            text = modeBadge; textSize = 10f; setTextColor(badgeColor)
-            background = ContextCompat.getDrawable(this@ChatActivity, R.drawable.badge_jni_bg)
-            setPadding(dp(8), dp(3), dp(8), dp(3))
-            setTypeface(null, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(8) }
+        titleCol.addView(TextView(this).apply {
+            text = modelName + (if (inferenceMode == MODE_ON_DEVICE) "  \u25BE" else ""); textSize = 16f; setTextColor(0xFFF0F0F5.toInt())
+            setTypeface(null, Typeface.BOLD); isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END
         })
+        titleCol.addView(TextView(this).apply {
+            text = (if (inferenceMode == MODE_ON_DEVICE) "On your phone" else "From your server") + (if (isVLM) " \u00B7 sees pictures" else "")
+            textSize = 11f; setTextColor(if (inferenceMode == MODE_ON_DEVICE) 0xFF34D399.toInt() else 0xFF7B9FC7.toInt())
+        })
+        header.addView(titleCol)
 
-        // Agent mode toggle (on-device only)
         if (inferenceMode == MODE_ON_DEVICE) {
             agentBadge = TextView(this).apply {
-                text = "Chat"; textSize = 10f; setTextColor(0xFF8B8B9E.toInt())
+                text = "Chat"; textSize = 11f; setTextColor(0xFF8B8B9E.toInt())
                 background = ContextCompat.getDrawable(this@ChatActivity, R.drawable.mode_toggle_inactive)
-                setPadding(dp(8), dp(3), dp(8), dp(3))
+                setPadding(dp(10), dp(4), dp(10), dp(4))
                 setTypeface(null, Typeface.BOLD)
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = dp(6) }
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) }
                 setOnClickListener { toggleAgentMode() }
             }
             header.addView(agentBadge)
         }
-
         metricsText = TextView(this).apply {
-            text = ""; textSize = 10f; setTextColor(0xFF7B9FC7.toInt())
-            setTypeface(null, Typeface.BOLD)
+            text = ""; textSize = 10f; setTextColor(0xFF7B9FC7.toInt()); setTypeface(null, Typeface.BOLD)
         }
         header.addView(metricsText)
+        header.addView(Ui.iconButton(this, "\uFF0B", "New chat", 40) { confirmClear() })
+        header.addView(Ui.iconButton(this, "\u22EF", "Chat menu", 40) { showChatMenu() })
         root.addView(header)
-
-        root.addView(View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(2))
-            setBackgroundColor(0xFF7B9FC7.toInt()); alpha = 0.3f
-        })
-
-        if (inferenceMode == MODE_ON_DEVICE) {
-            root.addView(LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
-                setBackgroundColor(0x1A34D399.toInt())
-                setPadding(dp(12), dp(6), dp(12), dp(6))
-                addView(TextView(this@ChatActivity).apply {
-                    text = "\u26A1 On-Device  \u2022  JNI Engine"
-                    textSize = 11f; setTextColor(0xFF34D399.toInt())
-                    setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
-                })
-            })
-        }
 
         warningBanner = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -327,7 +336,7 @@ class ChatActivity : AppCompatActivity() {
                 setBackgroundColor(0x33F87171.toInt())
                 setPadding(dp(12), dp(6), dp(12), dp(6))
                 addView(TextView(this@ChatActivity).apply {
-                    text = "\u26A0 Offline — using on-device inference"
+                    text = "\u26A0 Offline. Using your phone."
                     textSize = 11f; setTextColor(0xFFF87171.toInt())
                     setTypeface(null, Typeface.BOLD); gravity = Gravity.CENTER
                 })
@@ -398,7 +407,7 @@ class ChatActivity : AppCompatActivity() {
             text = "\u2715"; textSize = 16f; setTextColor(0xFFF87171.toInt())
             setBackgroundColor(0x00000000)
             setPadding(dp(8), dp(4), dp(8), dp(4))
-            setOnClickListener { removeAttachedImage() }
+            setOnClickListener { removeAttachments() }
         }
         imagePreviewBar!!.addView(removeImageBtn)
         root.addView(imagePreviewBar)
@@ -410,19 +419,13 @@ class ChatActivity : AppCompatActivity() {
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
 
-        // Attach button (VLM only)
-        if (isVLM) {
-            attachButton = Button(this).apply {
-                text = "\uD83D\uDCCE"; textSize = 18f
-                setBackgroundColor(0x00000000)
-                setPadding(dp(4), dp(4), dp(8), dp(4))
-                setOnClickListener { attachImage() }
-            }
-            inputBar.addView(attachButton)
-        }
+        // Compact icon buttons: no minimum width, so the text box keeps all the room.
+        attachButton = null
+        val attach = Ui.iconButton(this, "\uFF0B", "Attach a picture or document", 40) { showAttachMenu() }
+        inputBar.addView(attach)
 
         inputField = EditText(this).apply {
-            hint = if (isVLM) "Ask about an image..." else "Ask anything..."
+            hint = "Message"
             textSize = 14f; setTextColor(0xFFF0F0F5.toInt()); setHintTextColor(0xFF4B4B5E.toInt())
             background = ContextCompat.getDrawable(this@ChatActivity, R.drawable.input_bg_dark)
             setPadding(dp(16), dp(12), dp(16), dp(12)); maxLines = 3
@@ -447,36 +450,81 @@ class ChatActivity : AppCompatActivity() {
             visibility = View.GONE; setOnClickListener { stopGeneration() }
         }
 
+        val mic = Ui.iconButton(this, "\uD83C\uDF99", "Speak your question", 40) {
+            try {
+                speechLauncher.launch(Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                    .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Say it"))
+            } catch (_: Exception) { Toast.makeText(this@ChatActivity, "Voice input is not on this phone", Toast.LENGTH_LONG).show() }
+        }
+        micView = mic
         inputBar.addView(inputField)
+        inputBar.addView(mic)
         inputBar.addView(sendButton)
         inputBar.addView(stopButton)
         root.addView(inputBar)
+        // The mic shows only while the box is empty; once you type, Send takes its place.
+        sendButton.visibility = View.GONE
+        inputField.addTextChangedListener(object : android.text.TextWatcher {
+            override fun afterTextChanged(e: android.text.Editable?) { updateSendMic() }
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        })
 
         setContentView(root)
+        Ui.insets(this, root, ime = true)
     }
 
     // ── VLM Image Attachment ──
 
-    private fun attachImage() {
-        val items = arrayOf("Camera", "Gallery")
+    /** Can the current model look at pictures (server model with vision, or on-device vision add-on loaded)? */
+    private fun canSeePictures() = if (inferenceMode == MODE_SERVER) isVLM else deviceVision
+
+    private fun showAttachMenu() {
+        if (isGenerating) return
+        val see = canSeePictures()
+        val items = arrayOf(
+            if (see) "\uD83D\uDCF7  Take a photo" else "\uD83D\uDCF7  Take a photo and read its text",
+            if (see) "\uD83D\uDDBC  Choose a picture" else "\uD83D\uDDBC  Choose a picture and read its text",
+            "\uD83D\uDCC4  Document or file (PDF, Word, text, CSV…)",
+        )
         AlertDialog.Builder(this, R.style.Theme_NexusV7)
-            .setTitle("Attach Image")
+            .setTitle(if (see) "Attach" else "Attach (this model reads text, it can't see pictures)")
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> {
-                        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                            launchCamera()
-                        } else {
-                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                        }
-                    }
-                    1 -> {
-                        val intent = Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
-                        galleryLauncher.launch(intent)
-                    }
+                    0 -> if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) launchCamera() else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    1 -> galleryLauncher.launch(Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI))
+                    else -> docLauncher.launch(arrayOf("*/*"))
                 }
+            }.show()
+    }
+
+    private fun attachDocument(uri: Uri) {
+        Toast.makeText(this, "Reading the file…", Toast.LENGTH_SHORT).show()
+        scope.launch {
+            try {
+                val d = DocReader.read(this@ChatActivity, uri)
+                setPendingDoc(d)
+            } catch (e: DocError) {
+                AlertDialog.Builder(this@ChatActivity, R.style.Theme_NexusV7).setTitle("Can't use this file").setMessage(e.message).setPositiveButton("OK", null).show()
+            } catch (e: Exception) {
+                Toast.makeText(this@ChatActivity, "Could not read the file: ${e.message}", Toast.LENGTH_LONG).show()
             }
-            .show()
+        }
+    }
+
+    private fun setPendingDoc(d: Doc) {
+        pendingDoc = d
+        imagePreviewBar?.visibility = View.VISIBLE
+        imagePreviewThumb?.setImageDrawable(null)
+        imagePreviewName?.text = "\uD83D\uDCCE ${d.name} \u2022 ${d.kind} \u2022 ${"%,d".format(d.chars)} characters" + (if (d.truncated) " (first part used)" else "")
+        inputField.hint = "Ask about this ${if (d.kind == "Photo text") "picture" else "document"}…"
+    }
+
+    private fun removeAttachments() {
+        pendingDoc = null
+        removeAttachedImage()
+        inputField.hint = "Ask anything..."
     }
 
     private fun launchCamera() {
@@ -498,7 +546,159 @@ class ChatActivity : AppCompatActivity() {
         }
     }
 
+    private fun readPictureText(bitmap: Bitmap) {
+        Toast.makeText(this, "Reading the text in your picture\u2026", Toast.LENGTH_SHORT).show()
+        scope.launch {
+            try { setPendingDoc(DocReader.readPhotoText(bitmap)) }
+            catch (e: DocError) { AlertDialog.Builder(this@ChatActivity, R.style.Theme_NexusV7).setTitle("No text found").setMessage("${e.message}\n\nThis model can't see pictures yet. Get its vision add-on, or use a model marked \"Sees pictures\".").setPositiveButton("OK", null).show() }
+            catch (e: Exception) { Toast.makeText(this@ChatActivity, "Could not read the picture: ${e.message}", Toast.LENGTH_LONG).show() }
+        }
+    }
+
+    /**
+     * The model in use cannot see pictures. Offer, in order: switch to a vision model (the picture then goes to the model
+     * itself, like any chat assistant), get this model's own vision add-on, or only read the text in the picture.
+     */
+    private fun offerVisionAddon(bitmap: Bitmap, name: String, modelPath: String) {
+        AlertDialog.Builder(this, R.style.Theme_NexusV7)
+            .setTitle("This model can\u2019t see pictures")
+            .setMessage("Switch to a vision model and it will look at the picture itself and answer questions about it. Or read only the text in the picture.")
+            .setPositiveButton("Use a vision model") { _, _ -> chooseVisionModel(bitmap) }
+            .setNeutralButton("Get add-on for this model") { _, _ -> fetchVisionAddon(bitmap, name, modelPath) }
+            .setNegativeButton("Read text only") { _, _ -> readPictureText(bitmap) }.show()
+    }
+
+    private fun serverBase(): String {
+        val prefs = getSharedPreferences("nexus_v7", Context.MODE_PRIVATE)
+        return (if (serverUrl.isNotEmpty()) serverUrl else prefs.getString("server_url", "") ?: "").trimEnd('/')
+    }
+
+    private fun freeRamMB(): Long {
+        val mi = android.app.ActivityManager.MemoryInfo()
+        (getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager).getMemoryInfo(mi)
+        return mi.availMem / (1024 * 1024)
+    }
+
+    /** List the vision models that fit this phone's free memory and let the user pick one. */
+    private fun chooseVisionModel(bitmap: Bitmap) {
+        val base = serverBase()
+        if (base.isEmpty()) { readPictureText(bitmap); return }
+        val token = chatAuthToken ?: NexusApiClient(base).getAuthToken()
+        scope.launch {
+            val options = try { withContext(Dispatchers.IO) { com.nexus.v7.models.VisionModels.list(base, token, freeRamMB()) } } catch (e: Exception) { emptyList() }
+            if (options.isEmpty()) {
+                AlertDialog.Builder(this@ChatActivity, R.style.Theme_NexusV7).setTitle("No vision model available")
+                    .setMessage("The server did not offer one. You can read the text in the picture instead.")
+                    .setPositiveButton("Read text") { _, _ -> readPictureText(bitmap) }.setNegativeButton("Cancel", null).show()
+                return@launch
+            }
+            val labels = options.map { o ->
+                val onPhone = java.io.File(java.io.File(filesDir, "models"), o.file).exists()
+                "${o.label}  \u00B7  ${o.sizeMB} MB${if (onPhone) "  \u00B7  on this phone" else ""}\n${o.note}"
+            }.toTypedArray()
+            AlertDialog.Builder(this@ChatActivity, R.style.Theme_NexusV7).setTitle("Pick a vision model")
+                .setItems(labels) { _, i -> startVisionModel(options[i], bitmap) }.setNegativeButton("Cancel", null).show()
+        }
+    }
+
+    /** Get the chosen model and its projector onto the phone (server first, then phone), then open it with the picture. */
+    private fun startVisionModel(o: com.nexus.v7.models.VisionModelOption, bitmap: Bitmap) {
+        val base = serverBase()
+        val token = chatAuthToken ?: NexusApiClient(base).getAuthToken()
+        val dir = java.io.File(filesDir, "models")
+        val model = java.io.File(dir, o.file)
+        val proj = java.io.File(dir, com.nexus.v7.models.ModelDownloadService.visionName(o.file))
+        val dialog = AlertDialog.Builder(this, R.style.Theme_NexusV7).setTitle(o.label).setMessage("Getting ready\u2026").setCancelable(false)
+            .setNegativeButton("Cancel", null).create()
+        dialog.show()
+        var cancelled = false
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener { cancelled = true; dialog.dismiss() }
+        scope.launch {
+            try {
+                if (!(model.exists() && proj.exists())) {
+                    // 1. The server fetches the model and its projector from Hugging Face if it does not have them yet.
+                    val prep = withContext(Dispatchers.IO) { com.nexus.v7.models.VisionModels.prepare(base, token, o.id) }
+                    if (prep.error != null) throw IllegalStateException(prep.error)
+                    var jobId = prep.jobId
+                    while (!cancelled && !prep.ready && jobId != null) {
+                        val j = withContext(Dispatchers.IO) { com.nexus.v7.models.VisionModels.job(base, token, jobId!!) }
+                        dialog.setMessage("The server is fetching the model\u2026 ${if (j.bytesTotal > 0) j.bytesDone * 100 / j.bytesTotal else 0}%")
+                        if (j.status == "failed" || j.status == "cancelled") throw IllegalStateException(j.error ?: "server download failed")
+                        if (j.status == "done") break
+                        delay(2000)
+                    }
+                    if (cancelled) return@launch
+                    // 2. The phone downloads the model, then the projector.
+                    com.nexus.v7.models.ModelDownloadService.start(this@ChatActivity, base, token, o.file, true)
+                    var waited = 0
+                    while (!cancelled && !(model.exists() && proj.exists() && !java.io.File(proj.path + ".part").exists()) && waited < 1800) {
+                        delay(1500); waited += 2
+                        val st = com.nexus.v7.models.DownloadCenter.get(o.file)
+                        if (st?.status == com.nexus.v7.models.DownloadState.Status.FAILED) throw IllegalStateException(st.error ?: "download failed")
+                        if (st != null) dialog.setMessage("Downloading the ${st.part}\u2026 ${(st.fraction * 100).toInt()}%")
+                    }
+                    if (cancelled) return@launch
+                }
+                dialog.dismiss()
+                openWithPicture(model, proj, bitmap)
+            } catch (e: Exception) {
+                dialog.dismiss()
+                AlertDialog.Builder(this@ChatActivity, R.style.Theme_NexusV7).setTitle("Could not get the vision model")
+                    .setMessage("${e.message}\n\nYou can read the text in the picture instead.")
+                    .setPositiveButton("Read text") { _, _ -> readPictureText(bitmap) }.setNegativeButton("Cancel", null).show()
+            }
+        }
+    }
+
+    /** Switch to a vision model and carry the picture across, so the user does not have to attach it again. */
+    private fun openWithPicture(model: java.io.File, proj: java.io.File, bitmap: Bitmap) {
+        persistChat()
+        val tmp = java.io.File(cacheDir, "pending_picture.jpg")
+        java.io.FileOutputStream(tmp).use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+        startActivity(Intent(this, ChatActivity::class.java).apply {
+            putExtra(EXTRA_MODEL_PATH, model.absolutePath); putExtra(EXTRA_MODEL_NAME, model.name.removeSuffix(".gguf"))
+            putExtra(EXTRA_INFERENCE_MODE, MODE_ON_DEVICE); putExtra(EXTRA_AUTH_TOKEN, chatAuthToken); putExtra(EXTRA_IS_VLM, proj.exists())
+            putExtra(EXTRA_PENDING_PICTURE, tmp.absolutePath)
+        })
+        finish()
+    }
+
+    private fun fetchVisionAddon(bitmap: Bitmap, name: String, modelPath: String) {
+        val prefs = getSharedPreferences("nexus_v7", Context.MODE_PRIVATE)
+        val url = (if (serverUrl.isNotEmpty()) serverUrl else prefs.getString("server_url", "") ?: "").trimEnd('/')
+        val proj = java.io.File(modelPath.removeSuffix(".gguf") + ".mmproj.gguf")
+        val part = java.io.File(proj.path + ".part")
+        if (url.isEmpty()) { readPictureText(bitmap); return }
+        if (!proj.exists()) com.nexus.v7.models.ModelDownloadService.start(this, url, NexusApiClient(url).getAuthToken(), java.io.File(modelPath).name, true)
+        Toast.makeText(this, "Downloading the vision add-on\u2026", Toast.LENGTH_LONG).show()
+        scope.launch {
+            var waited = 0
+            while (!(proj.exists() && !part.exists()) && waited < 900) {
+                kotlinx.coroutines.delay(2000); waited += 2
+                val st = com.nexus.v7.models.DownloadCenter.get(java.io.File(modelPath).name)
+                if (st?.status == com.nexus.v7.models.DownloadState.Status.FAILED || (waited > 20 && !part.exists() && !proj.exists())) break
+            }
+            if (proj.exists() && !part.exists() && llamaEngine?.loadProjector(proj.absolutePath) == true) {
+                deviceVision = true
+                attachButton?.visibility = View.VISIBLE
+                handleImageResult(bitmap, name)   // now the picture goes to the model as a picture
+            } else {
+                AlertDialog.Builder(this@ChatActivity, R.style.Theme_NexusV7).setTitle("No vision add-on for this model")
+                    .setMessage("No vision add-on exists for this model. Switch to a vision model, or read the text in the picture.")
+                    .setPositiveButton("Use a vision model") { _, _ -> chooseVisionModel(bitmap) }.setNeutralButton("Read text") { _, _ -> readPictureText(bitmap) }.setNegativeButton("Cancel", null).show()
+            }
+        }
+    }
+
     private fun handleImageResult(bitmap: Bitmap, name: String) {
+        if (!canSeePictures()) {
+            // On the phone the model can see pictures natively once its vision add-on is downloaded: offer that first,
+            // and only read the text in the picture (OCR) when the user chooses it or the add-on is not available.
+            val loaded = llamaEngine?.loadedModelPath
+            if (inferenceMode == MODE_ON_DEVICE && loaded != null && loaded.endsWith(".gguf")) { offerVisionAddon(bitmap, name, loaded); return }
+            readPictureText(bitmap)
+            return
+        }
         // Resize to max 1024px for base64 efficiency
         val maxDim = 1024
         val scale = minOf(maxDim.toFloat() / bitmap.width, maxDim.toFloat() / bitmap.height, 1f)
@@ -542,12 +742,41 @@ class ChatActivity : AppCompatActivity() {
                 engine.state.collect { state ->
                     when (state) {
                         is LlamaEngine.State.Initialized -> {
+                            val fit = com.nexus.v7.core.MemoryGuard.check(this@ChatActivity, java.io.File(modelPath), loadedPath = engine.loadedModelPath)
+                            if (!fit.ok) { runOnUiThread { statusText.text = fit.message; statusText.setTextColor(0xFFF87171.toInt()) }; return@collect }
                             runOnUiThread { statusText.text = "Loading model... (this may take a moment)" }
                             engine.loadModel(modelPath)
                             return@collect
                         }
                         is LlamaEngine.State.ModelReady -> {
-                            engine.setSystemPrompt("You are a helpful AI assistant.")
+                            if (engine.loadedModelPath != null && engine.loadedModelPath != modelPath) {
+                                // Another model is in memory: unload it first, then this one loads (one model at a time).
+                                runOnUiThread { statusText.text = "Switching models…" }
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { engine.unload() }
+                                return@collect
+                            }
+                            // Put the restored conversation back into the model's memory (so it remembers it);
+                            // a fresh chat just gets the system prompt.
+                            val earlier = messages.filter { it.content.isNotBlank() && (it.role == "user" || it.role == "assistant") }
+                                .map { it.role to it.content }
+                            val restored = earlier.isNotEmpty() && engine.loadHistory(listOf("system" to systemPrompt) + earlier)
+                            if (!restored) engine.setSystemPrompt(systemPrompt)
+                            // Vision add-on saved next to the model: <model>.mmproj.gguf
+                            val proj = java.io.File(modelPath.removeSuffix(".gguf") + ".mmproj.gguf")
+                            deviceVision = proj.exists() && engine.loadProjector(proj.absolutePath)
+                            if (deviceVision) runOnUiThread {
+                                attachButton?.visibility = View.VISIBLE
+                                inputField.hint = "Message or add a picture"
+                                addSystemMessage("This model can see pictures: tap \uFF0B to attach one.")
+                            }
+                            // A picture carried over from the chat that sent the user here: attach it now.
+                            intent.getStringExtra(EXTRA_PENDING_PICTURE)?.let { path ->
+                                intent.removeExtra(EXTRA_PENDING_PICTURE)
+                                if (deviceVision) runOnUiThread {
+                                    android.graphics.BitmapFactory.decodeFile(path)?.let { handleImageResult(it, "picture.jpg") }
+                                    java.io.File(path).delete()
+                                }
+                            }
                             modelLoaded = true
                             initAgent(engine)
                             runOnUiThread {
@@ -710,25 +939,34 @@ class ChatActivity : AppCompatActivity() {
     // ── Message Handling ──
 
     private fun sendMessage() {
-        val text = inputField.text.toString().trim()
-        if (text.isEmpty() || isGenerating) return
+        if (isGenerating) return
+        var text = inputField.text.toString().trim()
+        val doc = pendingDoc
+        val msgBitmap = pendingImageBitmap
+        if (text.isEmpty()) {
+            text = when { doc != null -> "Summarize this document."; msgBitmap != null -> "Describe this picture."; else -> return }
+        }
 
         performHapticFeedback()
         val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
         imm.hideSoftInputFromWindow(inputField.windowToken, 0)
         inputField.setText("")
+        removeSuggestions()
 
-        // Capture attached image before clearing
-        val msgBitmap = pendingImageBitmap
+        // A document goes to the model with the question; the chat shows only a short "📎 name" line.
+        val modelText = if (doc != null) DocReader.promptFor(doc, text) else text
+        val shown = if (doc != null) "\uD83D\uDCCE ${doc.name}${if (doc.truncated) " (first part)" else ""}\n$text" else null
+        pendingDoc = null
+        if (msgBitmap == null) imagePreviewBar?.visibility = View.GONE
 
-        messages.add(ChatMessage("user", text, msgBitmap))
-        addMessageBubble("user", text, msgBitmap)
+        messages.add(ChatMessage("user", modelText, msgBitmap, shown))
+        addMessageBubble("user", shown ?: text, msgBitmap)
 
         messages.add(ChatMessage("assistant", ""))
         val assistantBubble = addMessageBubble("assistant", "\u2022 \u2022 \u2022")
 
         setGeneratingState(true)
-        scope.launch { streamCompletion(text, assistantBubble) }
+        scope.launch { streamCompletion(modelText, assistantBubble) }
     }
 
     private fun addSystemMessage(text: String) {
@@ -795,15 +1033,8 @@ class ChatActivity : AppCompatActivity() {
                 marginStart = if (isUser) dp(52) else 0
                 marginEnd = if (isUser) 0 else dp(52)
             }
-            if (!isUser) {
-                setOnLongClickListener {
-                    val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("message", this.text))
-                    Toast.makeText(this@ChatActivity, R.string.copied_to_clipboard, Toast.LENGTH_SHORT).show()
-                    performHapticFeedback()
-                    true
-                }
-            }
+            tag = messages.lastIndex
+            setOnLongClickListener { performHapticFeedback(); showMessageMenu(this); true }
         }
 
         wrapper.addView(bubble)
@@ -822,6 +1053,176 @@ class ChatActivity : AppCompatActivity() {
         scrollToBottom()
         return bubble
     }
+
+    // ── Chat menu, message actions, settings ──
+
+    private fun transcript(): String = messages.filter { it.content.isNotBlank() }
+        .joinToString("\n\n") { (if (it.role == "user") "You: " else "AI: ") + (it.shown ?: it.content) }
+
+    private fun copyText(label: String, text: String) {
+        (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText(label, text))
+        Toast.makeText(this, R.string.copied_to_clipboard, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun shareText(text: String) {
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "Share"))
+    }
+
+    private fun updateSendMic() {
+        val typing = inputField.text.isNotBlank()
+        if (isGenerating) { micView?.visibility = View.GONE; sendButton.visibility = View.GONE; return }
+        sendButton.visibility = if (typing) View.VISIBLE else View.GONE
+        micView?.visibility = if (typing) View.GONE else View.VISIBLE
+    }
+
+    /** Switch to any model already on this phone. Each model keeps its own chat, so switching never loses one. */
+    private fun showModelPicker() {
+        if (inferenceMode != MODE_ON_DEVICE) { Toast.makeText(this, "Pick another model from the home screen", Toast.LENGTH_SHORT).show(); return }
+        if (isGenerating) { Toast.makeText(this, "Wait for the answer to finish", Toast.LENGTH_SHORT).show(); return }
+        val files = com.nexus.v7.models.ModelDownloadManager(this).getDownloadedModelFiles().sortedBy { it.first }
+        if (files.isEmpty()) return
+        val current = intent.getStringExtra(EXTRA_MODEL_PATH)
+        val names = files.map { (n, f) -> (if (f.absolutePath == current) "\u25CF " else "    ") + n.removeSuffix(".gguf") + "  \u00B7  ${f.length() / (1024 * 1024)} MB" }.toTypedArray()
+        AlertDialog.Builder(this, R.style.Theme_NexusV7).setTitle("Switch model").setItems(names) { _, i ->
+            val (name, f) = files[i]
+            if (f.absolutePath == current) return@setItems
+            persistChat()
+            val vlm = java.io.File(f.path.removeSuffix(".gguf") + ".mmproj.gguf").exists()
+            startActivity(Intent(this, ChatActivity::class.java).apply {
+                putExtra(EXTRA_MODEL_PATH, f.absolutePath); putExtra(EXTRA_MODEL_NAME, name.removeSuffix(".gguf"))
+                putExtra(EXTRA_INFERENCE_MODE, MODE_ON_DEVICE); putExtra(EXTRA_AUTH_TOKEN, chatAuthToken); putExtra(EXTRA_IS_VLM, vlm)
+            })
+            finish()
+        }.show()
+    }
+
+    private fun showChatMenu() {
+        val opts = listOf<Pair<String, () -> Unit>>(
+            "New chat" to { confirmClear() },
+            "Style and instructions" to { showChatSettings() },
+            "Copy whole chat" to { if (messages.isEmpty()) Toast.makeText(this, "Nothing to copy yet", Toast.LENGTH_SHORT).show() else copyText("chat", transcript()) },
+            "Share chat" to { if (messages.isEmpty()) Toast.makeText(this, "Nothing to share yet", Toast.LENGTH_SHORT).show() else shareText(transcript()) },
+            "All chats" to { ActivityActivity.launch(this, "chats") },
+        )
+        AlertDialog.Builder(this, R.style.Theme_NexusV7).setItems(opts.map { it.first }.toTypedArray()) { _, i -> opts[i].second() }.show()
+    }
+
+    private fun showMessageMenu(view: View) {
+        val idx = view.tag as? Int ?: return
+        val msg = messages.getOrNull(idx) ?: return
+        val shownText = msg.shown ?: msg.content
+        val opts = mutableListOf<Pair<String, () -> Unit>>()
+        opts += "Copy" to { copyText("message", if (msg.role == "user") (msg.shown?.substringAfter('\n') ?: msg.content) else msg.content) }
+        opts += "Share" to { shareText(shownText) }
+        if (!isGenerating && !agentMode) {
+            if (msg.role == "assistant" && idx == messages.lastIndex && idx >= 1 && messages[idx - 1].imageBitmap == null) opts += "Regenerate answer" to { regenerate() }
+            if (msg.role == "user" && idx == messages.lastIndex - 1 && msg.shown == null && msg.imageBitmap == null) opts += "Edit and resend" to { editLast() }
+        }
+        AlertDialog.Builder(this, R.style.Theme_NexusV7).setItems(opts.map { it.first }.toTypedArray()) { _, i -> opts[i].second() }.show()
+    }
+
+    /** Removes the last question and answer (messages and bubbles). Returns the question. */
+    private fun dropLastExchange(): ChatMessage? {
+        if (messages.size < 2 || messages.last().role != "assistant" || messages[messages.lastIndex - 1].role != "user") return null
+        messages.removeAt(messages.lastIndex)
+        val u = messages.removeAt(messages.lastIndex)
+        repeat(2) { if (messagesContainer.childCount > 0) messagesContainer.removeViewAt(messagesContainer.childCount - 1) }
+        return u
+    }
+
+    /** Make the on-device model remember exactly the messages still on screen. */
+    private suspend fun rewindEngine() {
+        val engine = llamaEngine ?: return
+        if (!modelLoaded) return
+        val earlier = messages.filter { it.content.isNotBlank() && (it.role == "user" || it.role == "assistant") }.map { it.role to it.content }
+        val ok = earlier.isNotEmpty() && engine.loadHistory(listOf("system" to systemPrompt) + earlier)
+        if (!ok) try { engine.setSystemPrompt(systemPrompt) } catch (_: Exception) {}
+    }
+
+    private fun regenerate() {
+        if (isGenerating) return
+        val u = dropLastExchange() ?: return
+        setGeneratingState(true)
+        scope.launch {
+            rewindEngine()   // the model forgets the answer being replaced
+            messages.add(u); addMessageBubble("user", u.shown ?: u.content)
+            messages.add(ChatMessage("assistant", ""))
+            val bubble = addMessageBubble("assistant", "\u2022 \u2022 \u2022")
+            streamCompletion(u.content, bubble)
+        }
+    }
+
+    private fun editLast() {
+        if (isGenerating) return
+        val u = dropLastExchange() ?: return
+        scope.launch { rewindEngine() }
+        inputField.setText(u.content); inputField.setSelection(inputField.text.length); inputField.requestFocus()
+        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).showSoftInput(inputField, 0)
+    }
+
+    private fun showChatSettings() {
+        var style = chatPrefs.style; var length = chatPrefs.length
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), dp(4)) }
+        fun seg(title: String, hint: String, labels: List<String>, get: () -> Int, set: (Int) -> Unit) {
+            box.addView(TextView(this).apply { text = title; textSize = 14f; setTextColor(0xFFF0F0F5.toInt()); setTypeface(null, Typeface.BOLD); setPadding(0, dp(10), 0, 0) })
+            box.addView(TextView(this).apply { text = hint; textSize = 11f; setTextColor(0xFF6B6B7E.toInt()) })
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, 0) }
+            fun draw() {
+                row.removeAllViews()
+                labels.forEachIndexed { i, l -> row.addView(Ui.button(this, l, if (get() == i) Ui.Kind.PRIMARY else Ui.Kind.GHOST) { set(i); draw() }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }; setPadding(dp(4), dp(6), dp(4), dp(6)) }) }
+            }
+            draw(); box.addView(row)
+        }
+        seg("Answer style", "Precise gives the same answer each time; Creative varies more.", listOf("Precise", "Balanced", "Creative"), { style }, { style = it })
+        seg("Answer length", "Longer answers take more time on a phone.", listOf("Short", "Normal", "Long"), { length }, { length = it })
+        box.addView(TextView(this).apply { text = "Your instructions"; textSize = 14f; setTextColor(0xFFF0F0F5.toInt()); setTypeface(null, Typeface.BOLD); setPadding(0, dp(12), 0, 0) })
+        box.addView(TextView(this).apply { text = "The assistant follows these in every answer. For example: \"Answer in simple English\" or \"Reply in Hindi\"."; textSize = 11f; setTextColor(0xFF6B6B7E.toInt()) })
+        val field = EditText(this).apply {
+            setText(chatPrefs.instructions); hint = "Optional"; textSize = 13f; setTextColor(0xFFF0F0F5.toInt()); setHintTextColor(0xFF4B4B5E.toInt())
+            background = ContextCompat.getDrawable(this@ChatActivity, R.drawable.input_bg_dark); minLines = 2; maxLines = 5
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        box.addView(field)
+        AlertDialog.Builder(this, R.style.Theme_NexusV7).setTitle("Chat settings").setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Save") { _, _ ->
+                val changedInstructions = field.text.toString().trim() != chatPrefs.instructions
+                chatPrefs.style = style; chatPrefs.length = length; chatPrefs.instructions = field.text.toString().trim()
+                val engine = llamaEngine
+                if (engine != null && modelLoaded) scope.launch { engine.setTemperature(chatPrefs.temperature); if (changedInstructions) rewindEngine() }
+                Toast.makeText(this, "Saved", Toast.LENGTH_SHORT).show()
+            }.setNegativeButton("Cancel", null).show()
+    }
+
+    // ── Starter suggestions on an empty chat ──
+
+    private fun showSuggestions() {
+        removeSuggestions()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(4), dp(16), dp(4), dp(8))
+        }
+        box.addView(TextView(this).apply { text = "What can I help with?"; textSize = 16f; setTextColor(0xFFF0F0F5.toInt()); setTypeface(null, Typeface.BOLD); setPadding(dp(4), 0, 0, dp(4)) })
+        box.addView(TextView(this).apply { text = "Ask a question, attach a document or a picture (\uD83D\uDCCE), or tap an idea:"; textSize = 12f; setTextColor(0xFF8B8B9E.toInt()); setPadding(dp(4), 0, 0, dp(8)) })
+        val ideas = listOf(
+            "\uD83D\uDCC4  Summarize a document" to { showAttachMenu() },
+            "\uD83D\uDDBC  Ask about a picture" to { showAttachMenu() },
+            "\u2709\uFE0F  Write a polite email asking for a day off" to { inputField.setText("Write a short, polite email asking my manager for a day off next Friday.") },
+            "\uD83D\uDCA1  Explain something simply" to { inputField.setText("Explain how the internet works in simple words.") },
+        )
+        ideas.forEach { (label, act) ->
+            box.addView(TextView(this).apply {
+                text = label; textSize = 13f; setTextColor(0xFFF0F0F5.toInt())
+                background = ContextCompat.getDrawable(this@ChatActivity, R.drawable.stat_chip_bg)
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }
+                setOnClickListener { act(); inputField.setSelection(inputField.text.length) }
+            })
+        }
+        suggestionsView = box
+        messagesContainer.addView(box)
+    }
+
+    private fun removeSuggestions() { suggestionsView?.let { messagesContainer.removeView(it) }; suggestionsView = null }
 
     private fun performHapticFeedback() {
         try {
@@ -912,20 +1313,10 @@ class ChatActivity : AppCompatActivity() {
 
     // ── Chat History ──
 
-    private fun buildJNIPromptWithHistory(currentUserMessage: String): String {
-        val history = messages.dropLast(1).filter { it.content.isNotEmpty() }.takeLast(6).dropLast(1)
-        val sb = StringBuilder()
-        for (msg in history) {
-            val role = if (msg.role == "user") "User" else "Assistant"
-            sb.append("$role: ${msg.content}\n")
-        }
-        sb.append("\nUser: $currentUserMessage\nAssistant:")
-        return sb.toString()
-    }
-
     // ── Completion Streaming ──
 
     private suspend fun streamCompletion(userText: String, bubbleView: TextView) {
+        exactTokens = -1; exactTps = -1.0; exactPromptTokens = -1
         // Agent mode: route through AgentLoop
         if (agentMode && inferenceMode == MODE_ON_DEVICE && agentLoop != null) {
             streamFromAgent(userText, bubbleView)
@@ -973,10 +1364,17 @@ class ChatActivity : AppCompatActivity() {
             }
             return
         }
-        val prompt = buildJNIPromptWithHistory(userText)
+        // The engine keeps the conversation itself (in llama.cpp's memory); send only the new message.
+        // (Re-sending the whole history inside each message made the model repeat old answers and print
+        // "[end of text]", and let answers run past the length limit.)
+        engine.setThinking(false)
+        val imageBytes = pendingImageBase64?.takeIf { deviceVision }?.let { Base64.decode(it, Base64.NO_WRAP) }
+        withContext(Dispatchers.Main) { removeAttachedImage() }
+        exactTokens = -1; exactTps = -1.0; exactPromptTokens = -1
         var strippedPrefix = false
         try {
-            engine.chat(prompt, 512).collect { token ->
+            engine.setTemperature(chatPrefs.temperature)
+            engine.chat(userText, chatPrefs.maxTokens, imageBytes).collect { token ->
                 responseBuilder.append(token)
                 if (!strippedPrefix) {
                     val currentText = responseBuilder.toString().trimStart()
@@ -991,12 +1389,16 @@ class ChatActivity : AppCompatActivity() {
                     bubbleView.text = renderMarkdown(responseBuilder.toString())
                     scrollToBottom()
                     if (tokenCount % 10 == 0) {
-                        val elapsed = (System.currentTimeMillis() - startTime) / 1000.0
-                        if (elapsed > 0) { currentTokPerSec = tokenCount / elapsed; metricsText.text = String.format("%.1f t/s", currentTokPerSec) }
+                        val live = engine.lastStats()
+                        if (live.genMs > 0) { currentTokPerSec = live.tokensPerSec; metricsText.text = String.format("%.1f t/s", currentTokPerSec) }
                     }
                 }
             }
+            val st = engine.lastStats()
+            exactTokens = st.genTokens; exactTps = st.tokensPerSec; exactPromptTokens = st.promptTokens
         } catch (e: CancellationException) {
+            val st = engine.lastStats()
+            exactTokens = st.genTokens; exactTps = st.tokensPerSec; exactPromptTokens = st.promptTokens
         } catch (e: Exception) {
             android.util.Log.e("ChatActivity", "JNI inference error", e)
             withContext(Dispatchers.Main) {
@@ -1111,16 +1513,20 @@ class ChatActivity : AppCompatActivity() {
         val responseBuilder = StringBuilder()
 
         try {
-            val messagesJson = messages.dropLast(1).takeLast(6).map { msg ->
-                val m = mutableMapOf<String, Any>("role" to msg.role, "content" to msg.content)
-                m
-            }
+            // Only the newest document is sent in full; older ones are shown as their short "📎 name" line so the
+            // request stays small.
+            val window = messages.dropLast(1).takeLast(6)
+            val lastDocAt = window.indexOfLast { it.shown != null }
+            val messagesJson = mutableListOf<Map<String, Any>>()
+            if (chatPrefs.instructions.isNotBlank()) messagesJson.add(mapOf("role" to "system", "content" to systemPrompt))
+            window.forEachIndexed { i, msg -> messagesJson.add(mapOf("role" to msg.role, "content" to (if (msg.shown != null && i != lastDocAt) msg.shown!! else msg.content))) }
 
             val requestMap = mutableMapOf<String, Any>(
                 "model" to modelFile,
                 "method" to modelMethod,
                 "messages" to messagesJson,
-                "maxTokens" to 512
+                "maxTokens" to chatPrefs.maxTokens,
+                "temperature" to chatPrefs.temperature.toDouble()
             )
 
             // Include image for VLM
@@ -1161,6 +1567,13 @@ class ChatActivity : AppCompatActivity() {
                         if (data == "[DONE]") break
                         try {
                             val json = gson.fromJson(data, JsonObject::class.java)
+                            if (json.has("tokens_generated")) {
+                                // Exact numbers measured by the server's llama.cpp (not counted from chunks)
+                                exactTokens = json.get("tokens_generated").asLong
+                                exactTps = json.get("tokens_per_sec")?.asDouble ?: -1.0
+                                exactPromptTokens = json.get("prompt_tokens")?.asLong ?: -1
+                                continue
+                            }
                             val text = json.get("text")?.asString ?: json.get("content")?.asString
                             val message = json.get("message")?.asString
                             val type = json.get("type")?.asString
@@ -1207,11 +1620,16 @@ class ChatActivity : AppCompatActivity() {
     ) {
         currentCall = null
         val elapsed = (System.currentTimeMillis() - startTime) / 1000.0
-        val tokensPerSec = if (elapsed > 0) tokenCount / elapsed else 0.0
+        // Prefer llama.cpp's own counts; the fallback (chunks / wall time) is only an estimate.
+        val tokens = if (exactTokens >= 0) exactTokens.toInt() else tokenCount
+        val tokensPerSec = if (exactTps >= 0) exactTps else if (elapsed > 0) tokenCount / elapsed else 0.0
+        @Suppress("NAME_SHADOWING") val tokenCount = tokens
         currentTokPerSec = tokensPerSec
         withContext(Dispatchers.Main) {
             messages.lastOrNull()?.content = responseBuilder.toString()
-            if (tokenCount > 0) metricsText.text = String.format("%d tok \u2022 %.1f t/s \u2022 %.1fs", tokenCount, tokensPerSec, elapsed)
+            if (tokenCount > 0) metricsText.text = if (exactPromptTokens >= 0)
+                String.format("%d tok \u2022 %.1f t/s \u2022 %.1fs \u2022 read %d", tokenCount, tokensPerSec, elapsed, exactPromptTokens)
+            else String.format("%d tok \u2022 %.1f t/s \u2022 %.1fs", tokenCount, tokensPerSec, elapsed)
             setGeneratingState(false)
             val memUsage = withContext(Dispatchers.IO) { getMemoryUsage() }
             updateResourcePanel(memUsage, -1)
@@ -1334,11 +1752,10 @@ class ChatActivity : AppCompatActivity() {
 
     private fun setGeneratingState(generating: Boolean) {
         isGenerating = generating
-        sendButton.visibility = if (generating) View.GONE else View.VISIBLE
         stopButton.visibility = if (generating) View.VISIBLE else View.GONE
         inputField.isEnabled = !generating
-        attachButton?.isEnabled = !generating
-        if (generating) startResourceMonitor() else stopResourceMonitor()
+        updateSendMic()
+        if (generating) startResourceMonitor() else { stopResourceMonitor(); persistChat() }
     }
 
     private fun scrollToBottom() { messagesScroll.post { messagesScroll.fullScroll(ScrollView.FOCUS_DOWN) } }

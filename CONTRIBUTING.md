@@ -40,7 +40,7 @@ cp .env.example .env.local      # add your API keys
 npm run dev                     # http://localhost:7777
 ```
 
-Needs: Node.js 18+, Python 3.10+
+Needs: Node.js 22+, Python 3.10+. Set `AUTH_SECRET` in `.env.local` (`openssl rand -hex 32`).
 
 ---
 
@@ -60,10 +60,8 @@ Or pip-based: `pip install --target=venvs/<method>/lib/python3.x/site-packages <
 ### 🤖 Android (v7)
 
 ```bash
-cd nexus-android-v7/app/src/main/cpp
-git clone https://github.com/ggerganov/llama.cpp
-cd ../../../../..
-./gradlew assembleDebug
+cd nexus-android-v7
+./gradlew assembleDebug         # CMake fetches the pinned llama.cpp
 ```
 
 Needs: Android Studio, SDK 35, NDK 27, CMake
@@ -73,10 +71,13 @@ Needs: Android Studio, SDK 35, NDK 27, CMake
 ### 📱 iOS / macOS
 
 ```bash
-open nexus-ios/NexusApp/NexusApp.xcodeproj
+cd nexus-ios
+brew install xcodegen
+xcodegen generate
+open Nexus.xcodeproj
 ```
 
-Needs: macOS, Xcode 15+, Apple Silicon (for MLX)
+Needs: macOS, Xcode 16+, Apple Silicon (for MLX)
 
 ---
 
@@ -85,10 +86,12 @@ Needs: macOS, Xcode 15+, Apple Silicon (for MLX)
 ```bash
 cd nexus-desktop-v2
 npm install
+npm run update-llama-cpp -- b11972   # fetch llama-server
 npm start
+npm test
 ```
 
-Needs: Node.js 18+
+Needs: Node.js 22+
 
 ---
 

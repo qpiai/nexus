@@ -9,6 +9,8 @@ final class AppState {
         didSet { UserDefaults.standard.set(serverUrl, forKey: "serverUrl") }
     }
     var connectionState: ConnectionState = .disconnected
+    /// Set when the server has a newer app build (shown as a banner in Settings/Models).
+    var availableUpdate: UpdateOffer?
     var deviceId: String? {
         didSet { UserDefaults.standard.set(deviceId, forKey: "deviceId") }
     }
@@ -85,6 +87,7 @@ final class AppState {
 
             let response = try await apiClient.register(serverUrl: url, savedDeviceId: deviceId)
             deviceId = response.id
+            availableUpdate = response.update
 
             // Store device token from registration
             if let token = response.token {

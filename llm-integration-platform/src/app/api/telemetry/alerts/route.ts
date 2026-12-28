@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getAlerts } from '@/lib/telemetry';
 import type { AlertSeverity } from '@/lib/telemetry';
 import { getUserFromRequest } from '@/lib/auth';
+import '@/lib/device-store';
 
 export const dynamic = 'force-dynamic';
 

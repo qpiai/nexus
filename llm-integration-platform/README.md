@@ -37,7 +37,7 @@ PORT=7777 npm run dev                   # http://localhost:7777
 
 > 💡 **uv is the recommended setup path.** It's what Docker uses and what we develop against. `scripts/setup_venvs.sh` exists as a pip-based fallback for environments where uv isn't available.
 
-**Default login:** `admin` / `qpiai-nexus` (change on first login).
+**First login:** user `admin` — password from `ADMIN_PASSWORD`, or printed once in the server log on first run. `AUTH_SECRET` is required (`openssl rand -hex 32`).
 
 <details>
 <summary>Other venv options</summary>

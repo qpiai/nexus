@@ -2,6 +2,16 @@ import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
 import { getUserFromRequest } from '@/lib/auth';
+import { getOwnedDevice } from '@/lib/device-registry';
+import { recommendLocal } from '@/lib/local-recommend';
+import { projectorFor } from '@/lib/projectors';
+
+/** The requesting device: the device token's own id, or ?deviceId= for a device the user owns. */
+function requestDevice(req: NextRequest, user: { userId: string; deviceId?: string }) {
+  const q = new URL(req.url).searchParams.get('deviceId');
+  return getOwnedDevice(user.deviceId ?? q, user.userId);
+}
+
 
 export const dynamic = 'force-dynamic';
 
@@ -32,6 +42,10 @@ function scanModelsDir(outputDir: string, models: Array<{
   recommended_ram_gb: number;
   mobile_compatible: boolean;
   is_vlm?: boolean;
+  /** GGUF: a vision add-on (projector) is on the server; the phone can fetch it with ?projector=1. */
+  vision?: boolean;
+  projector_size_bytes?: number;
+  projector_url?: string;
 }>) {
   if (!fs.existsSync(outputDir)) return;
 
@@ -75,6 +89,16 @@ function scanModelsDir(outputDir: string, models: Array<{
         download_url: `/api/quantization/download?file=${encodeURIComponent(entry.name)}`,
         recommended_ram_gb: estimateRequiredRAM(sizeMB),
         mobile_compatible: mobileCompatible,
+        ...(() => {
+          const proj = projectorFor(filePath);
+          if (!proj) return {};
+          return {
+            is_vlm: true,
+            vision: true,
+            projector_size_bytes: fs.statSync(proj).size,
+            projector_url: `/api/quantization/download?file=${encodeURIComponent(entry.name)}&projector=1`,
+          };
+        })(),
       });
     } else if (entry.isDirectory() && entry.name.endsWith('-fp16')) {
       const dirPath = path.join(outputDir, entry.name);
@@ -158,5 +182,13 @@ export async function GET(req: NextRequest) {
     return a.size_mb - b.size_mb;
   });
 
+  const dev = requestDevice(req, user);
+  if (dev?.profile) {
+    const recs = recommendLocal(models.map((m) => ({ file: m.file, sizeMB: m.size_mb, method: m.method })), dev.profile);
+    return NextResponse.json({
+      models: models.map((m) => ({ ...m, ...(recs.get(m.file) ? { recommendation: recs.get(m.file) } : {}) })),
+      device: { id: dev.id, name: dev.name },
+    });
+  }
   return NextResponse.json({ models });
 }

@@ -55,7 +55,12 @@ actor NexusAPIClient {
                 ramGB: hardware.ramGB,
                 storageGB: hardware.storageGB
             ),
-            deviceId: savedDeviceId
+            deviceId: savedDeviceId,
+            profile: DeviceProfilePayload(
+                os: "ios", formFactor: "mobile", cpuModel: hardware.cpuModel, cpuCores: hardware.cpuCores,
+                ramTotalGB: Double(hardware.ramGB), diskTotalGB: Double(hardware.storageGB),
+                appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+            )
         )
         request.httpBody = try JSONEncoder().encode(body)
 
@@ -66,8 +71,8 @@ actor NexusAPIClient {
 
     // MARK: - Models
 
-    func fetchMobileModels(serverUrl: String) async throws -> [MobileModel] {
-        guard let url = URL(string: "\(serverUrl)/api/mobile/models") else {
+    func fetchMobileModels(serverUrl: String, deviceId: String? = nil) async throws -> [MobileModel] {
+        guard let url = URL(string: "\(serverUrl)/api/mobile/models" + Self.deviceQuery(deviceId)) else {
             throw NexusError.invalidResponse
         }
         let request = URLRequest(url: url)
@@ -77,8 +82,14 @@ actor NexusAPIClient {
         return result.models
     }
 
-    func fetchServerModels(serverUrl: String) async throws -> [ServerModel] {
-        guard let url = URL(string: "\(serverUrl)/api/chat/models") else {
+    /// Lets the server score models against this device's measured memory.
+    static func deviceQuery(_ deviceId: String?) -> String {
+        guard let id = deviceId, let enc = id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else { return "" }
+        return "?deviceId=\(enc)"
+    }
+
+    func fetchServerModels(serverUrl: String, deviceId: String? = nil) async throws -> [ServerModel] {
+        guard let url = URL(string: "\(serverUrl)/api/chat/models" + Self.deviceQuery(deviceId)) else {
             throw NexusError.invalidResponse
         }
         let request = URLRequest(url: url)

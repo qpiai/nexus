@@ -42,8 +42,78 @@ def run_cmd(cmd, timeout=600, desc="command", cwd=None):
         return False, "", str(e)
 
 
+# Pinned official llama.cpp release (same build as the Nexus desktop/Android clients).
+LLAMA_CPP_BUILD = "b11972"
+RELEASE_ASSETS = {  # (sys.platform, machine) -> release asset suffix
+    ("linux", "x86_64"): "bin-ubuntu-x64.tar.gz",
+    ("linux", "aarch64"): "bin-ubuntu-arm64.tar.gz",
+    ("darwin", "arm64"): "bin-macos-arm64.tar.gz",
+    ("darwin", "x86_64"): "bin-macos-x64.tar.gz",
+}
+
+
+def fetch_prebuilt_llama_completion():
+    """Download + verify the pinned official llama.cpp build (no compiler needed). Returns the binary path or None.
+
+    Safety: the archive's SHA-256 must equal the digest GitHub publishes for that release asset;
+    only ggml-org/llama.cpp release URLs are used.
+    """
+    import hashlib, platform, tarfile, urllib.request
+
+    suffix = RELEASE_ASSETS.get((sys.platform, platform.machine()))
+    if not suffix:
+        return None
+    dest = os.path.join(PROJECT_DIR, "runtime", "llama-cpp", LLAMA_CPP_BUILD)
+    binary = os.path.join(dest, f"llama-{LLAMA_CPP_BUILD}", "llama-completion")
+    if os.path.exists(binary):
+        return binary
+    try:
+        emit("status", text=f"Downloading llama.cpp {LLAMA_CPP_BUILD} (one-time, ~25 MB)...")
+        api = f"https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/{LLAMA_CPP_BUILD}"
+        req = urllib.request.Request(api, headers={"User-Agent": "nexus-infer", "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            release = json.load(r)
+        name = f"llama-{LLAMA_CPP_BUILD}-{suffix}"
+        asset = next((a for a in release["assets"] if a["name"] == name), None)
+        if not asset:
+            return None
+        expected = (asset.get("digest") or "").removeprefix("sha256:")
+        if len(expected) != 64:
+            return None
+        url = asset["browser_download_url"]
+        if not url.startswith("https://github.com/ggml-org/llama.cpp/releases/download/"):
+            return None
+        os.makedirs(dest, exist_ok=True)
+        archive = os.path.join(dest, name)
+        h = hashlib.sha256()
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "nexus-infer"}), timeout=300) as r, open(archive, "wb") as f:
+            while True:
+                chunk = r.read(1 << 20)
+                if not chunk:
+                    break
+                h.update(chunk)
+                f.write(chunk)
+        if h.hexdigest() != expected:
+            os.remove(archive)
+            emit("status", text="Downloaded llama.cpp failed SHA-256 verification; ignoring it.")
+            return None
+        with tarfile.open(archive) as t:
+            for m in t.getmembers():  # refuse path tricks
+                if m.name.startswith("/") or ".." in m.name.split("/"):
+                    raise RuntimeError("unsafe path in archive")
+            t.extractall(dest)
+        os.remove(archive)
+        return binary if os.path.exists(binary) else None
+    except Exception as e:  # network or archive problems: fall back to building
+        emit("status", text=f"Could not fetch prebuilt llama.cpp ({e}); trying to build it.")
+        return None
+
+
 def find_or_build_llama_completion():
-    """Find or build llama-completion binary."""
+    """Find, download (verified prebuilt) or build the llama-completion binary."""
+    override = os.environ.get("LLAMA_COMPLETION_BIN")
+    if override and os.path.exists(override):
+        return override
     work_dir = os.path.join(PROJECT_DIR, "output", "_work_gguf")
     llama_cpp_dir = os.path.join(work_dir, "llama.cpp")
     build_dir = os.path.join(llama_cpp_dir, "build")
@@ -58,6 +128,10 @@ def find_or_build_llama_completion():
             return c
 
     # Need to build
+    prebuilt = fetch_prebuilt_llama_completion()
+    if prebuilt:
+        return prebuilt
+
     if not os.path.exists(os.path.join(llama_cpp_dir, "CMakeLists.txt")):
         emit("status", text="Cloning llama.cpp...")
         import shutil
@@ -125,6 +199,7 @@ def clean_text(text):
     text = re.sub(r'^\n?> $', '', text)
     # Strip <think>...</think> blocks from reasoning models (Qwen3, etc.)
     text = re.sub(r'<think>.*?</think>', '', text, flags=re.DOTALL)
+    text = text.replace('[end of text]', '')
     return text
 
 
@@ -160,6 +235,9 @@ def main():
         "--no-display-prompt",
         "--simple-io",
         "--no-warmup",
+        # The prompt is already a complete ChatML conversation; without this, newer llama.cpp starts an
+        # interactive chat and prints "> EOF by user" when stdin closes.
+        "-no-cnv",
     ]
 
     emit("status", text="Generating response...")

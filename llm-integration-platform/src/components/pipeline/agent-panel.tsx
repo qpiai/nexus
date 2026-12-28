@@ -1,11 +1,14 @@
 'use client';
 
+import { Markdown } from '@/components/markdown';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
+import { ScoutDownload, parseDownloadRecommendation } from '@/components/pipeline/scout-download';
+import { ScoutOptions, ValidateOnDevice, type ScoutOptionLite } from '@/components/pipeline/scout-options';
 import { Bot, Brain, ShieldAlert, Compass, Loader2, CheckCircle2, ArrowRight, Cpu, Pencil, RefreshCw, Check, Sparkles, Play, Layers, Settings2, SkipForward } from 'lucide-react';
 import { NexusSelect } from '@/components/ui/nexus-select';
 import { AgentMessage, AgentRole, AgentWorkflow, DeviceInput } from '@/lib/types';
@@ -26,6 +29,16 @@ const AGENT_LABELS: Record<AgentRole, string> = {
   critic: 'Critic',
   orchestrator: 'Orchestrator',
 };
+
+/** Optional task profile saved by the home form. */
+function readTask(): unknown {
+  try {
+    const raw = sessionStorage.getItem('nexus-task');
+    return raw ? JSON.parse(raw) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function parseRecommendation(messages: AgentMessage[]): string | null {
   for (let i = messages.length - 1; i >= 0; i--) {
@@ -49,6 +62,7 @@ export function AgentPanel({ onSwitchTab }: AgentPanelProps) {
   const [running, setRunning] = useState(false);
   const [device, setDevice] = useState<DeviceInput | null>(null);
   const [recommendation, setRecommendation] = useState<string | null>(null);
+  const [scoutOptions, setScoutOptions] = useState<ScoutOptionLite[]>([]);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   // Override state
@@ -108,6 +122,8 @@ export function AgentPanel({ onSwitchTab }: AgentPanelProps) {
         for (const evt of data.events) {
           if (evt.type === 'message') {
             restoredMessages.push(evt.data as unknown as AgentMessage);
+          } else if (evt.type === 'scout') {
+            setScoutOptions(((evt.data as unknown as { options?: ScoutOptionLite[] }).options) ?? []);
           } else if (evt.type === 'status' || evt.type === 'workflow' || evt.type === 'complete') {
             restoredWorkflow = evt.data as unknown as AgentWorkflow;
           }
@@ -212,6 +228,8 @@ export function AgentPanel({ onSwitchTab }: AgentPanelProps) {
               });
             } else if (eventType === 'status' || eventType === 'workflow' || eventType === 'complete') {
               setWorkflow(data);
+            } else if (eventType === 'scout') {
+              setScoutOptions(data.options ?? []);
             }
             if (eventType === 'done' || eventType === 'complete') {
               setRunning(false);
@@ -249,7 +267,7 @@ export function AgentPanel({ onSwitchTab }: AgentPanelProps) {
     fetch('/api/agents/run', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ device }),
+      body: JSON.stringify({ device, task: readTask() }),
     })
       .then(processSSEStream)
       .catch(() => {
@@ -307,6 +325,7 @@ export function AgentPanel({ onSwitchTab }: AgentPanelProps) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         device,
+        task: readTask(),
         feedback: feedbackText.trim(),
         previousMessages,
       }),
@@ -461,7 +480,7 @@ export function AgentPanel({ onSwitchTab }: AgentPanelProps) {
                       </span>
                     )}
                   </div>
-                  <p className="text-sm text-muted-foreground/90 leading-relaxed whitespace-pre-wrap">{msg.content}</p>
+                  <Markdown className="text-muted-foreground/90">{msg.content}</Markdown>
                 </div>
               </div>
             );
@@ -513,6 +532,19 @@ export function AgentPanel({ onSwitchTab }: AgentPanelProps) {
                 </Button>
               </div>
             )}
+
+            {/* All safety-checked options (with measurements), and on-device validation */}
+            <ScoutOptions
+              options={scoutOptions}
+              current={recommendation}
+              onChoose={(line) => { setRecommendation(line); sessionStorage.setItem('nexus-recommendation', line); setActionMode(null); }}
+            />
+            {device.deviceId && (() => {
+              const chosen = scoutOptions.find(o => recommendation && o.line.replace(/^RECOMMENDATION:\s*/, '').startsWith(recommendation.slice(0, 60)));
+              return chosen && chosen.acquisition === 'download'
+                ? <ValidateOnDevice key={chosen.line} deviceId={device.deviceId} option={chosen} task={readTask()} />
+                : null;
+            })()}
 
             {/* Override Panel */}
             {actionMode === 'override' && (
@@ -586,7 +618,11 @@ export function AgentPanel({ onSwitchTab }: AgentPanelProps) {
             )}
 
             {/* Next Step — Finetune or Quantize */}
-            {actionMode === 'accepted' && (
+            {actionMode === 'accepted' && parseDownloadRecommendation(recommendation) && (
+              <ScoutDownload spec={parseDownloadRecommendation(recommendation)!} />
+            )}
+
+            {actionMode === 'accepted' && !parseDownloadRecommendation(recommendation) && (
               <div className="space-y-4 animate-fade-in-up">
                 <div className="flex items-center gap-2">
                   <CheckCircle2 className="h-4 w-4 text-emerald-400" />

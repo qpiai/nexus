@@ -62,12 +62,12 @@ class QRScanActivity : AppCompatActivity() {
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         }
         overlay.addView(TextView(this).apply {
-            text = "Scan Nexus QR Code"; textSize = 20f; setTextColor(0xFFF0F0F5.toInt())
+            text = "Scan the QR code"; textSize = 20f; setTextColor(0xFFF0F0F5.toInt())
             setTypeface(null, android.graphics.Typeface.BOLD); gravity = Gravity.CENTER
             setShadowLayer(8f, 0f, 2f, 0xFF000000.toInt())
         })
         overlay.addView(TextView(this).apply {
-            text = "Point your camera at the QR code on the Nexus dashboard"; textSize = 13f
+            text = "Open Devices on your Nexus page and point here"; textSize = 13f
             setTextColor(0xFFCCCCCC.toInt()); gravity = Gravity.CENTER; setPadding(0, dp(8), 0, 0)
             setShadowLayer(8f, 0f, 2f, 0xFF000000.toInt())
         })
@@ -78,7 +78,7 @@ class QRScanActivity : AppCompatActivity() {
             setOnClickListener { setResult(Activity.RESULT_CANCELED); finish() }
         })
         root.addView(overlay)
-        setContentView(root)
+        setContentView(root); com.nexus.v7.core.Ui.insets(this, root)
     }
 
     @androidx.camera.core.ExperimentalGetImage

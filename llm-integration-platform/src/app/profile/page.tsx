@@ -2,6 +2,7 @@
 
 import { useState, useEffect, FormEvent } from 'react';
 import Image from 'next/image';
+import { SettingsTabs } from '@/components/settings-tabs';
 import { Header } from '@/components/header';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -207,7 +208,8 @@ export default function ProfilePage() {
 
   return (
     <div className="min-h-screen flex flex-col">
-      <Header title="Profile" subtitle="Manage your account" />
+      <Header title="Settings" subtitle="Account, API access and admin" />
+      <SettingsTabs />
       <main className="flex-1 p-4 md:p-6 lg:p-8 max-w-2xl mx-auto w-full space-y-6">
         {/* Profile Card */}
         <div className="glass rounded-2xl p-6 glow-sm relative overflow-hidden">

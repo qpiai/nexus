@@ -11,12 +11,14 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
+import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.os.StatFs
 import android.view.Gravity
 import android.view.View
 import android.widget.*
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.cardview.widget.CardView
 import androidx.core.content.ContextCompat
@@ -28,6 +30,14 @@ import com.nexus.v7.api.NexusApiClient
 import com.nexus.v7.api.VisionModelInfo
 import com.nexus.v7.models.MobileModel
 import com.nexus.v7.models.ModelDownloadManager
+import com.nexus.v7.models.ModelDownloadService
+import com.nexus.v7.models.DownloadCenter
+import com.nexus.v7.models.DownloadState
+import com.nexus.v7.engine.LlamaEngine
+import com.nexus.v7.core.ConnectionManager
+import com.nexus.v7.core.Settings
+import com.nexus.v7.core.TraceStore
+import com.nexus.v7.core.Ui
 import com.nexus.v7.vision.VisionActivity
 import kotlinx.coroutines.*
 import java.io.RandomAccessFile
@@ -74,26 +84,32 @@ class MainActivity : AppCompatActivity() {
         prefs = getSharedPreferences("nexus_v7", Context.MODE_PRIVATE)
         val serverUrl = prefs.getString("server_url", "") ?: ""
         apiClient = NexusApiClient(serverUrl)
+        apiClient.appVersion = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { null }
         val authToken = prefs.getString("auth_token", null)
         if (authToken != null) apiClient.setAuthToken(authToken)
+        prefs.getString("device_id", null)?.let { apiClient.deviceId = it }
         downloadManager = ModelDownloadManager(this)
         downloadManager.authToken = authToken
+        prefs.getString("device_id", null)?.let { downloadManager.deviceId = it }
         buildUI()
         displayDeviceInfo()
         registerNetworkCallback()
+        DownloadCenter.restore(this)
+        observeDownloads()
 
+        val savedMode = prefs.getString("inference_mode", "on_device") ?: "on_device"
+        if (savedMode != "on_device") setInferenceMode(savedMode)
+        if (inferenceMode == "on_device") loadLocalModels()
         if (!NexusApiClient.isNetworkAvailable(this)) {
             isNetworkAvailable = false
             log("Starting in offline mode")
             setInferenceMode("on_device")
-            setConnectionStatus(false)
             loadLocalModels()
-        } else {
-            val savedMode = prefs.getString("inference_mode", "on_device") ?: "on_device"
-            if (savedMode != "on_device") setInferenceMode(savedMode)
-            if (inferenceMode == "on_device") loadLocalModels()
-            if (serverUrl.isNotEmpty()) connectToServer()
         }
+        // One connection for the whole app: it retries by itself and keeps going when this screen is closed.
+        ConnectionManager.start(this)
+        ConnectionService.sync(this)
+        observeConnection()
     }
 
     private fun buildUI() {
@@ -126,7 +142,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val titleText = TextView(this).apply {
-            text = "QpiAI Nexus v7"; textSize = 22f; setTextColor(0xFFF0F0F5.toInt())
+            text = "QpiAI Nexus"; textSize = 22f; setTextColor(0xFFF0F0F5.toInt())
             setTypeface(null, android.graphics.Typeface.BOLD); letterSpacing = -0.02f
         }
         titleText.post {
@@ -137,7 +153,7 @@ class MainActivity : AppCompatActivity() {
             titleText.invalidate()
         }
         val subtitleText = TextView(this).apply {
-            text = "VLM Chat + Agent + Vision AI"
+            text = "Chat, agents and vision. On your phone."
             textSize = 11f; setTextColor(0xFF8B8B9E.toInt()); letterSpacing = 0.02f
         }
         titleCol.addView(titleText); titleCol.addView(subtitleText)
@@ -156,7 +172,9 @@ class MainActivity : AppCompatActivity() {
             setTypeface(null, android.graphics.Typeface.BOLD)
         }
         statusPill.addView(statusDot); statusPill.addView(statusBadge)
+        statusPill.setOnClickListener { ConnectionManager.reconnectNow(); Toast.makeText(this, "Checking the connection…", Toast.LENGTH_SHORT).show() }
         topRow.addView(titleLogo); topRow.addView(titleCol); topRow.addView(statusPill)
+        topRow.addView(Ui.iconButton(this, "\u2699", "Settings") { startActivity(Intent(this, SettingsActivity::class.java)) })
         heroContent.addView(topRow)
 
         // User greeting + logout
@@ -166,7 +184,7 @@ class MainActivity : AppCompatActivity() {
         }
         val userName = prefs.getString("user_name", null)
         userGreeting = TextView(this).apply {
-            text = if (userName != null) "Welcome, $userName" else "Offline Mode"
+            text = if (userName != null) "Hi, $userName \uD83D\uDC4B" else "Offline. Your downloaded models still work."
             textSize = 13f; setTextColor(0xFF7B9FC7.toInt())
             setTypeface(null, android.graphics.Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -174,7 +192,7 @@ class MainActivity : AppCompatActivity() {
         userRow.addView(userGreeting)
         if (userName != null) {
             userRow.addView(Button(this).apply {
-                text = "Logout"; textSize = 11f; setTextColor(0xFFF87171.toInt())
+                text = "Log out"; textSize = 11f; setTextColor(0xFFF87171.toInt())
                 setBackgroundColor(0x00000000); isAllCaps = false
                 setPadding(dp(8), dp(4), dp(8), dp(4))
                 setOnClickListener { logout() }
@@ -182,30 +200,24 @@ class MainActivity : AppCompatActivity() {
         }
         heroContent.addView(userRow)
 
-        val badgeRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(8), 0, 0)
+        heroCard.addView(heroContent); container.addView(heroCard)
+
+        // ── Connection notice (only when the server cannot be reached) ──
+        connectionBanner = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        container.addView(connectionBanner)
+
+        // ── Quick actions ──
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(16) }
         }
-        badgeRow.addView(TextView(this).apply {
-            text = "  JNI Engine"; textSize = 10f; setTextColor(0xFF34D399.toInt())
-            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.badge_jni_bg)
-            setPadding(dp(8), dp(3), dp(10), dp(3)); setTypeface(null, android.graphics.Typeface.BOLD)
-        })
-        badgeRow.addView(TextView(this).apply {
-            text = "  VLM"; textSize = 10f; setTextColor(0xFFFFFFFF.toInt())
-            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.badge_vlm_bg)
-            setPadding(dp(8), dp(3), dp(10), dp(3)); setTypeface(null, android.graphics.Typeface.BOLD)
-        })
-        badgeRow.addView(TextView(this).apply {
-            text = "  Agent"; textSize = 10f; setTextColor(0xFFFBBF24.toInt())
-            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.badge_agent_bg)
-            setPadding(dp(8), dp(3), dp(10), dp(3)); setTypeface(null, android.graphics.Typeface.BOLD)
-        })
-        badgeRow.addView(TextView(this).apply {
-            text = "  Vision AI"; textSize = 10f; setTextColor(0xFFD63384.toInt())
-            setPadding(dp(6), dp(3), dp(8), dp(3))
-        })
-        heroContent.addView(badgeRow); heroCard.addView(heroContent); container.addView(heroCard)
+        fun quick(label: String, onClick: () -> Unit) = Ui.button(this, label, Ui.Kind.GHOST) { onClick() }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) }
+        }
+        activityBtn = quick("Activity") { ActivityActivity.launch(this) }
+        actionRow.addView(activityBtn)
+        actionRow.addView(quick("History") { ActivityActivity.launch(this, "chats") })
+        container.addView(actionRow)
 
         // ── QUICK STATS BAR ──
         val statsRow = LinearLayout(this).apply {
@@ -223,7 +235,7 @@ class MainActivity : AppCompatActivity() {
         val modeContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(18), dp(18), dp(18))
         }
-        modeContent.addView(createSectionHeader("\u26A1", "Inference Mode"))
+        modeContent.addView(createSectionHeader("\u26A1", "Run models"))
         val modeToggle = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             background = ContextCompat.getDrawable(this@MainActivity, R.drawable.mode_toggle_bg)
@@ -238,7 +250,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { setInferenceMode("on_device") }
         }
         modeServerBtn = Button(this).apply {
-            text = "Cloud"; textSize = 13f; setTextColor(0xFF8B8B9E.toInt())
+            text = "Server"; textSize = 13f; setTextColor(0xFF8B8B9E.toInt())
             background = ContextCompat.getDrawable(this@MainActivity, R.drawable.mode_toggle_inactive)
             setPadding(dp(16), dp(10), dp(16), dp(10)); isAllCaps = false
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -247,7 +259,7 @@ class MainActivity : AppCompatActivity() {
         modeToggle.addView(modeOnDeviceBtn); modeToggle.addView(modeServerBtn)
         modeContent.addView(modeToggle)
         modeContent.addView(TextView(this).apply {
-            text = "On-Device runs AI directly on your phone via JNI\nCloud mode uses the server for heavy inference"
+            text = "On-Device runs on this phone. Server uses your Nexus server."
             textSize = 11f; setTextColor(0xFF6B6B7E.toInt()); setPadding(0, dp(10), 0, 0)
             setLineSpacing(dp(2).toFloat(), 1f)
         })
@@ -257,7 +269,7 @@ class MainActivity : AppCompatActivity() {
 
         // ── VISION BUTTON ──
         container.addView(Button(this).apply {
-            text = "\uD83D\uDC41\uFE0F  Vision — Detection & Segmentation"
+            text = "\uD83D\uDC41\uFE0F  Vision"
             textSize = 14f; setTextColor(0xFFFFFFFF.toInt())
             setBackgroundColor(0xFF8b5cf6.toInt())
             setPadding(dp(16), dp(14), dp(16), dp(14)); isAllCaps = false
@@ -275,14 +287,14 @@ class MainActivity : AppCompatActivity() {
         val modelsHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
         }
-        modelsHeader.addView(createSectionHeader("\uD83D\uDE80", "LLM Models"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        modelsHeader.addView(createSectionHeader("\uD83E\uDDE0", "Models"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         refreshModelsBtn = Button(this).apply {
             text = "\u21BB  Refresh"; textSize = 11f; setTextColor(0xFF7B9FC7.toInt())
             setBackgroundColor(0x00000000); isAllCaps = false; setOnClickListener { loadModels() }
         }
         modelsHeader.addView(refreshModelsBtn)
         modelsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        modelsContainer.addView(createEmptyState("No models yet", "Download models from the server, or connect to discover new ones"))
+        modelsContainer.addView(createEmptyState("No models yet", "Connect to your server to get one"))
         modelsContent.addView(modelsHeader); modelsContent.addView(modelsContainer)
         modelsCard.addView(modelsContent); container.addView(modelsCard)
 
@@ -291,10 +303,10 @@ class MainActivity : AppCompatActivity() {
         val visionContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(18), dp(18), dp(18))
         }
-        visionContent.addView(createSectionHeader("\uD83D\uDC41\uFE0F", "Vision Models"))
+        visionContent.addView(createSectionHeader("\uD83D\uDC41\uFE0F", "Vision models"))
         visionModelsContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         visionModelsContainer.addView(TextView(this).apply {
-            text = "Connect to server to see vision models"
+            text = "Connect to see vision models"
             textSize = 11f; setTextColor(0xFF6B6B7E.toInt()); gravity = Gravity.CENTER
             setPadding(0, dp(12), 0, dp(12))
         })
@@ -310,7 +322,7 @@ class MainActivity : AppCompatActivity() {
         deviceInfoText = TextView(this).apply {
             textSize = 12f; setTextColor(0xFF8B8B9E.toInt()); setLineSpacing(dp(3).toFloat(), 1f)
         }
-        deviceContent.addView(deviceInfoText); deviceCard.addView(deviceContent); container.addView(deviceCard)
+        deviceContent.addView(deviceInfoText); deviceCard.addView(deviceContent); deviceCard.visibility = View.GONE; container.addView(deviceCard)
 
         // ── CONNECTION LOG ──
         val logCard = createCard()
@@ -328,10 +340,11 @@ class MainActivity : AppCompatActivity() {
             setTypeface(android.graphics.Typeface.MONOSPACE); setLineSpacing(dp(1).toFloat(), 1f)
         }
         logScroll.addView(logText); logContent.addView(logScroll)
-        logCard.addView(logContent); container.addView(logCard)
+        logCard.addView(logContent); logCard.visibility = View.GONE; container.addView(logCard)
 
         root.addView(container)
         setContentView(root)
+        Ui.insets(this, root)
     }
 
     // ── UI Helpers ──
@@ -370,8 +383,10 @@ class MainActivity : AppCompatActivity() {
             .remove("user_email")
             .remove("user_role")
             .remove("device_id")
+            .remove("device_token")
             .apply()
         apiClient.disconnectSSE()
+        ConnectionManager.stop(); stopService(Intent(this, ConnectionService::class.java))
         startActivity(Intent(this, LoginActivity::class.java))
         finish()
     }
@@ -404,55 +419,67 @@ class MainActivity : AppCompatActivity() {
                 Build.HARDWARE
             }
         } catch (e: Exception) { Build.HARDWARE }
-        return DeviceHardware("${Build.MANUFACTURER} ${Build.MODEL}", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})", cpuModel, cpuCores, ramGB, storageGB)
+        val gib = 1024.0 * 1024.0 * 1024.0
+        return DeviceHardware(
+            "${Build.MANUFACTURER} ${Build.MODEL}", "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
+            cpuModel, cpuCores, ramGB, storageGB,
+            ramTotalGB = Math.round(memInfo.totalMem / gib * 100) / 100.0,
+            ramAvailableGB = Math.round(memInfo.availMem / gib * 100) / 100.0,
+            storageFreeGB = Math.round(stat.availableBytes / 1e9 * 100) / 100.0,
+            abi = Build.SUPPORTED_ABIS.firstOrNull()
+        )
     }
 
     // ── Connection ──
 
-    private fun connectToServer() {
-        val serverUrl = prefs.getString("server_url", "") ?: ""
-        if (serverUrl.isEmpty()) return
-        log("Connecting to $serverUrl ...")
+    private var lastStatus: ConnectionManager.Status? = null
+    private var shownUpdateVersion: String? = null
+    private lateinit var connectionBanner: LinearLayout
+    private var activityBtn: Button? = null
 
+    /** Follows the shared connection: status pill, offline banner, refreshing models when it comes back. */
+    private fun observeConnection() {
+        val settings = Settings(this)
         scope.launch {
-            try {
-                val hw = getDeviceHardware()
-                val savedDeviceId = prefs.getString("device_id", null)
-                log("Registering device: ${hw.name}")
-                val result = try {
-                    apiClient.registerDevice(hw, savedDeviceId)
-                } catch (e: Exception) {
-                    if (e.message?.contains("401") == true) {
-                        log("Auth expired — please login again")
-                        return@launch
-                    }
-                    throw e
-                }
-                deviceId = result.id
-                prefs.edit().putString("device_id", result.id).apply()
-                if (result.token != null) {
-                    prefs.edit().putString("device_token", result.token).apply()
-                    apiClient.setAuthToken(result.token)
-                }
-                downloadManager.authToken = apiClient.getAuthToken()
-                log("Registered! Device ID: ${result.id}")
-
-                log("Opening SSE connection...")
-                apiClient.connectSSE(result.id, object : NexusApiClient.SSEListener {
-                    override fun onConnected() { runOnUiThread { setConnectionStatus(true); log("SSE connected") } }
-                    override fun onDisconnected() { runOnUiThread { setConnectionStatus(false); log("SSE disconnected") } }
-                    override fun onEvent(type: String, data: String) {
-                        runOnUiThread { log("Event [$type]: $data"); if (type == "deploy") handleDeployEvent(data) }
-                    }
-                    override fun onError(message: String) { runOnUiThread { log("SSE error: $message") } }
-                })
-                startMetricsReporting()
-                loadModels()
-                loadVisionModels()
-            } catch (e: Exception) {
-                log("Error: ${e.message}"); setConnectionStatus(false)
+            ConnectionManager.state.collect { st ->
+                apiClient.updateServerUrl(settings.serverUrl)
+                renderStatusPill(st); renderConnectionBanner(st)
+                if (st.status == ConnectionManager.Status.ONLINE) {
+                    deviceId = st.deviceId
+                    st.deviceId?.let { apiClient.deviceId = it; downloadManager.deviceId = it }
+                    val tok = settings.deviceToken ?: settings.authToken
+                    apiClient.setAuthToken(tok); downloadManager.authToken = tok
+                    isConnected = true
+                    if (lastStatus != ConnectionManager.Status.ONLINE) { log("Connected to the server"); loadModels(); loadVisionModels() }
+                } else isConnected = false
+                lastStatus = st.status
             }
         }
+        scope.launch { ConnectionManager.updateOffer.collect { o -> if (o != null && o.version != shownUpdateVersion) { shownUpdateVersion = o.version; offerAppUpdate(o) } } }
+        scope.launch { ConnectionManager.events.collect { (type, data) -> if (type == "deploy") handleDeployEvent(data) } }
+        scope.launch { TraceStore.live.collect { l -> activityBtn?.text = if (l != null) "\u25CF  Test running" else "Activity" } }
+    }
+
+    private fun renderStatusPill(st: ConnectionManager.State) {
+        statusBadge.text = Ui.statusWord(st).trimEnd('\u2026')
+        statusBadge.setTextColor(Ui.statusColor(st.status))
+        statusDot.backgroundTintList = android.content.res.ColorStateList.valueOf(Ui.statusColor(st.status))
+    }
+
+    private fun renderConnectionBanner(st: ConnectionManager.State) {
+        connectionBanner.removeAllViews()
+        if (st.status != ConnectionManager.Status.OFFLINE && st.status != ConnectionManager.Status.SIGNED_OUT) return
+        // A single failed try is usually a blip: stay quiet and let the app retry before showing a warning.
+        if (st.status == ConnectionManager.Status.OFFLINE && st.attempt < 2) return
+        val card = Ui.card(this)
+        card.addView(Ui.title(this, if (st.status == ConnectionManager.Status.SIGNED_OUT) "Please sign in again" else "Can't reach your server", 14f, Ui.AMBER))
+        card.addView(Ui.body(this, if (st.status == ConnectionManager.Status.SIGNED_OUT) st.detail else st.detail + "\nStill trying. Your downloaded models work meanwhile.").apply { setPadding(0, dp(4), 0, dp(10)) })
+        card.addView(Ui.row(this).apply {
+            if (st.status == ConnectionManager.Status.SIGNED_OUT) addView(Ui.button(this@MainActivity, "Sign in again") { startActivity(Intent(this@MainActivity, LoginActivity::class.java).putExtra("relogin", true)) })
+            else addView(Ui.button(this@MainActivity, "Try now") { ConnectionManager.reconnectNow(); Toast.makeText(this@MainActivity, "Reconnecting…", Toast.LENGTH_SHORT).show() })
+            addView(Ui.button(this@MainActivity, "Settings", Ui.Kind.GHOST) { startActivity(Intent(this@MainActivity, SettingsActivity::class.java)) }.apply { (layoutParams as? LinearLayout.LayoutParams)?.marginStart = dp(8) })
+        })
+        connectionBanner.addView(card)
     }
 
     private fun handleDeployEvent(data: String) {
@@ -559,7 +586,65 @@ class MainActivity : AppCompatActivity() {
         return patterns.firstOrNull { lower.contains(it) }?.uppercase() ?: "GGUF"
     }
 
-    private fun displayModels(models: List<ModelInfo>) {
+    /** The server has a newer build: offer it once per version; the system browser/installer does the download. */
+    private fun offerAppUpdate(update: com.nexus.v7.api.UpdateOffer) {
+        if (prefs.getString("update_dismissed", "") == update.version) return
+        val link = prefs.getString("server_url", "")?.trimEnd('/').orEmpty() + update.url
+        runOnUiThread {
+            val sheet = com.google.android.material.bottomsheet.BottomSheetDialog(this, R.style.Theme_NexusV7)
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(24), dp(24), dp(28)); setBackgroundColor(0xFF0F1220.toInt())
+            }
+            col.addView(TextView(this).apply { text = "\u2728"; textSize = 34f })
+            col.addView(Ui.title(this, "A new Nexus is ready", 20f).apply { setPadding(0, dp(8), 0, dp(4)) })
+            val mb = if (update.size > 0) " \u00B7 ${update.size / (1024 * 1024)} MB" else ""
+            col.addView(Ui.body(this, "Version ${update.version}$mb. Your chats and models stay.", Ui.MUTED, 14f).apply { setPadding(0, 0, 0, dp(20)) })
+            col.addView(Ui.button(this, "Update now") {
+                sheet.dismiss(); com.nexus.v7.core.AppUpdater.start(this, link, update.version)
+            }.apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)) })
+            col.addView(Ui.button(this, "Not now", Ui.Kind.GHOST) {
+                prefs.edit().putString("update_dismissed", update.version).apply(); sheet.dismiss()
+            }.apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)).apply { topMargin = dp(8) } })
+            sheet.setContentView(col)
+            sheet.show()
+        }
+    }
+
+    private fun recRank(r: com.nexus.v7.api.Recommendation?) = (r?.pick ?: 9) * 10 + when (r?.verdict) { "best" -> 0; "safe" -> 1; null -> 1; "tight" -> 2; else -> 3 }
+    private var showAllModels = false
+
+    /** "Show all models (N more)" / "Show only the top picks" under a list that has picks. */
+    private fun addShowAllToggle(hidden: Int, rerender: () -> Unit) {
+        modelsContainer.addView(Button(this).apply {
+            text = if (showAllModels) "Show only the top picks" else "Show all models ($hidden more)"
+            textSize = 12f; isAllCaps = false; setTextColor(0xFF8B8B9E.toInt())
+            setBackgroundColor(0x00000000)
+            setOnClickListener { showAllModels = !showAllModels; rerender() }
+        })
+    }
+
+    /** Highlights the server's recommendation: green outline on the pick, a status pill and the reason on every row. */
+    private fun decorateRecommendation(row: LinearLayout, info: LinearLayout, rec: com.nexus.v7.api.Recommendation?) {
+        if (rec == null) return
+        val color = when (rec.verdict) { "best" -> 0xFF34D399.toInt(); "safe" -> 0xFF34D399.toInt(); "tight" -> 0xFFF59E0B.toInt(); else -> 0xFFF87171.toInt() }
+        if (rec.verdict == "best") {
+            row.background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(0x1434D399); setStroke(dp(2), 0xFF34D399.toInt()); cornerRadius = dp(12).toFloat()
+            }
+        }
+        if (rec.verdict == "too_big") row.alpha = 0.6f
+        info.addView(TextView(this).apply {
+            text = (if (rec.verdict == "best") "\u2605 " else "") + rec.label
+            textSize = 10f; setTypeface(null, android.graphics.Typeface.BOLD); setTextColor(color)
+            setPadding(0, dp(3), 0, 0)
+        })
+        info.addView(TextView(this).apply { text = rec.reason; textSize = 10f; setTextColor(0xFF8B8B9E.toInt()) })
+    }
+
+    private fun displayModels(models0: List<ModelInfo>) {
+        val sorted = models0.sortedBy { recRank(it.recommendation) }
+        val hasPicks = sorted.any { it.recommendation?.pick != null }
+        val models = if (hasPicks && !showAllModels) sorted.filter { it.recommendation?.pick != null } else sorted
         modelsContainer.removeAllViews()
         if (models.isEmpty()) { modelsContainer.addView(createEmptyState("No models found", "Quantize a model on the server first")); return }
         for ((i, model) in models.withIndex()) {
@@ -567,9 +652,13 @@ class MainActivity : AppCompatActivity() {
             row.alpha = 0f; row.animate().alpha(1f).setStartDelay((i * 60).toLong()).setDuration(300).start()
             modelsContainer.addView(row)
         }
+        if (hasPicks) addShowAllToggle(sorted.size - models.size) { displayModels(models0) }
     }
 
-    private fun displayMobileModels(models: List<MobileModel>) {
+    private fun displayMobileModels(models0: List<MobileModel>) {
+        val sorted = models0.sortedBy { recRank(it.recommendation) }
+        val hasPicks = sorted.any { it.recommendation?.pick != null }
+        val models = if (hasPicks && !showAllModels) sorted.filter { it.recommendation?.pick != null } else sorted
         modelsContainer.removeAllViews()
         if (models.isEmpty()) { modelsContainer.addView(createEmptyState("No GGUF models available", "Quantize a model in GGUF format on the server")); return }
         for ((i, model) in models.withIndex()) {
@@ -577,6 +666,7 @@ class MainActivity : AppCompatActivity() {
             row.alpha = 0f; row.animate().alpha(1f).setStartDelay((i * 60).toLong()).setDuration(300).start()
             modelsContainer.addView(row)
         }
+        if (hasPicks) addShowAllToggle(sorted.size - models.size) { displayMobileModels(models0) }
     }
 
     private fun createMobileModelRow(model: MobileModel): View {
@@ -624,50 +714,162 @@ class MainActivity : AppCompatActivity() {
             text = "${model.sizeMB} MB  \u2022  RAM ${model.recommendedRamGB} GB"; textSize = 10f
             setTextColor(if (model.mobileCompatible) 0xFF8B8B9E.toInt() else 0xFFFBBF24.toInt())
         })
-        info.addView(subtitleRow); row.addView(info)
+        info.addView(subtitleRow); decorateRecommendation(row, info, model.recommendation); row.addView(info)
 
-        val isDownloaded = downloadManager.isModelDownloaded(model.file)
-        val buttonsContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-        }
-        if (isDownloaded) {
-            buttonsContainer.addView(Button(this).apply {
-                text = "Chat \u2192"; textSize = 12f; setTypeface(null, android.graphics.Typeface.BOLD)
-                setTextColor(0xFFFFFFFF.toInt())
-                background = ContextCompat.getDrawable(this@MainActivity, R.drawable.btn_chat_bg)
-                setPadding(dp(14), dp(7), dp(14), dp(7)); isAllCaps = false
-                setOnClickListener { launchOnDeviceChat(model) }
-            })
-            buttonsContainer.addView(Button(this).apply {
-                text = "\u2717"; textSize = 16f; setTextColor(0xFFF87171.toInt()); setBackgroundColor(0x00000000)
-                setPadding(dp(10), dp(4), dp(4), dp(4))
-                setOnClickListener {
-                    downloadManager.deleteModel(model.file); log("Deleted: ${model.file}")
-                    displayMobileModels(currentMobileModels); updateStorageStatus()
-                }
-            })
-        } else {
-            if (!model.mobileCompatible) buttonsContainer.addView(TextView(this).apply { text = "\u26A0"; textSize = 14f; setPadding(0, 0, dp(6), 0) })
-            buttonsContainer.addView(Button(this).apply {
-                text = "Get"; textSize = 12f; setTypeface(null, android.graphics.Typeface.BOLD)
-                setTextColor(0xFFFFFFFF.toInt())
-                background = ContextCompat.getDrawable(this@MainActivity, R.drawable.btn_download_bg)
-                setPadding(dp(16), dp(7), dp(16), dp(7)); isAllCaps = false
-                tag = "dl_btn_${model.file}"; setOnClickListener { startModelDownload(model.file) }
-            })
-        }
-        row.addView(buttonsContainer); outerContainer.addView(row)
-        if (!isDownloaded) {
-            outerContainer.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-                max = 100; progress = 0; visibility = View.GONE; tag = "progress_${model.file}"
-                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(3)).apply { topMargin = dp(2); marginStart = dp(14); marginEnd = dp(14) }
-            })
-            outerContainer.addView(TextView(this).apply {
-                text = ""; textSize = 10f; setTextColor(0xFF8B8B9E.toInt()); visibility = View.GONE
-                tag = "progress_text_${model.file}"; setPadding(dp(14), dp(2), dp(14), 0)
-            })
-        }
+        // Buttons and the download panel are filled by renderModelActions() and refreshed live.
+        row.addView(LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; tag = "actions_${model.file}" })
+        outerContainer.addView(row)
+        outerContainer.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; tag = "dlpanel_${model.file}"
+            setPadding(dp(14), dp(4), dp(14), 0)
+        })
+        outerContainer.post { renderModelActions(model) }
         return outerContainer
+    }
+
+
+    // ── Model actions: download / pause / resume / cancel / chat / free memory / add vision / delete ──
+
+    private fun smallButton(label: String, bg: Int, onClick: () -> Unit) = Button(this).apply {
+        text = label; textSize = 12f; setTypeface(null, android.graphics.Typeface.BOLD)
+        setTextColor(0xFFFFFFFF.toInt()); isAllCaps = false
+        background = ContextCompat.getDrawable(this@MainActivity, bg)
+        setPadding(dp(12), dp(6), dp(12), dp(6)); minWidth = 0; minimumWidth = 0
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(6) }
+        setOnClickListener { onClick() }
+    }
+
+    private fun textButton(label: String, color: Int, onClick: () -> Unit) = TextView(this).apply {
+        text = label; textSize = 12f; setTextColor(color); setPadding(dp(10), dp(6), dp(6), dp(6))
+        setTypeface(null, android.graphics.Typeface.BOLD); setOnClickListener { onClick() }
+    }
+
+    private fun chip(label: String, color: Int) = TextView(this).apply {
+        text = label; textSize = 10f; setTextColor(color)
+        background = ContextCompat.getDrawable(this@MainActivity, R.drawable.badge_jni_bg)
+        setPadding(dp(6), dp(1), dp(6), dp(1))
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6); topMargin = dp(4) }
+    }
+
+    private fun mbText(b: Long) = if (b >= 1024L * 1024 * 1024) String.format("%.2f GB", b / 1073741824.0) else "${b / (1024 * 1024)} MB"
+
+    private fun etaText(st: DownloadState): String {
+        if (st.bytesPerSec <= 0 || st.bytesTotal <= 0) return ""
+        val sec = (st.bytesTotal - st.bytesDone) / st.bytesPerSec
+        return when { sec < 60 -> " · ${sec}s left"; sec < 3600 -> " · ${sec / 60} min left"; else -> " · ${sec / 3600} h left" }
+    }
+
+    private fun renderModelActions(model: MobileModel) {
+        val actions = findViewByTag<LinearLayout>("actions_${model.file}") ?: return
+        val panel = findViewByTag<LinearLayout>("dlpanel_${model.file}") ?: return
+        actions.removeAllViews(); panel.removeAllViews()
+        val st = DownloadCenter.get(model.file)
+        val downloaded = downloadManager.isModelDownloaded(model.file)
+        val path = downloadManager.getModelFile(model.file).absolutePath
+        val inMemory = LlamaEngine.loadedPath() == path
+        val hasVision = downloaded && downloadManager.hasVisionAddon(model.file)
+
+        when {
+            st != null && st.active -> {
+                actions.addView(textButton("Pause", 0xFFFBBF24.toInt()) { ModelDownloadService.pause(this, model.file) })
+                actions.addView(textButton("Cancel", 0xFFF87171.toInt()) { ModelDownloadService.cancel(this, model.file) })
+                panel.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                    max = 1000; progress = (st.fraction * 1000).toInt(); isIndeterminate = st.bytesTotal <= 0
+                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(4))
+                })
+                val what = if (st.part == "vision") "Vision add-on: " else ""
+                val line = when (st.status) {
+                    DownloadState.Status.WAITING_NETWORK -> (st.error ?: "Waiting for the network…") + " It keeps going by itself."
+                    DownloadState.Status.QUEUED -> "Starting…"
+                    else -> "$what${mbText(st.bytesDone)} of ${mbText(st.bytesTotal)} · ${mbText(st.bytesPerSec)}/s${etaText(st)}"
+                }
+                panel.addView(TextView(this).apply { text = line; textSize = 10f; setTextColor(0xFF8B8B9E.toInt()); setPadding(0, dp(3), 0, 0) })
+                panel.addView(TextView(this).apply { text = "You can lock the phone or leave the app — the download continues."; textSize = 9f; setTextColor(0xFF5B5B6E.toInt()) })
+            }
+            !downloaded && st != null && (st.status == DownloadState.Status.PAUSED || st.status == DownloadState.Status.FAILED) -> {
+                actions.addView(smallButton("Resume", R.drawable.btn_download_bg) { startDownload(model, model.vision) })
+                actions.addView(textButton("Cancel", 0xFFF87171.toInt()) { ModelDownloadService.cancel(this, model.file); renderModelActions(model) })
+                val pct = (st.fraction * 100).toInt()
+                panel.addView(TextView(this).apply {
+                    text = if (st.status == DownloadState.Status.FAILED) "Stopped at $pct%: ${st.error ?: "error"}. Resume continues from there."
+                           else "Paused at $pct% (${mbText(st.bytesDone)}). Resume continues from there."
+                    textSize = 10f; setTextColor(if (st.status == DownloadState.Status.FAILED) 0xFFF87171.toInt() else 0xFFFBBF24.toInt())
+                })
+            }
+            downloaded -> {
+                actions.addView(smallButton("Chat \u2192", R.drawable.btn_chat_bg) { launchOnDeviceChat(model) })
+                actions.addView(textButton("\u22EF", 0xFFB0B0C0.toInt()) { showModelMenu(model, inMemory, hasVision) })
+                val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                if (inMemory) chips.addView(chip("\u25CF In memory", 0xFF34D399.toInt()))
+                if (hasVision) chips.addView(chip("\uD83D\uDC41 Sees pictures", 0xFFC4B5FD.toInt()))
+                if (chips.childCount > 0) panel.addView(chips)
+            }
+            else -> {
+                if (!model.mobileCompatible) actions.addView(TextView(this).apply { text = "\u26A0"; textSize = 14f; setPadding(0, 0, dp(4), 0) })
+                actions.addView(smallButton("Get", R.drawable.btn_download_bg) { startDownload(model, model.vision) })
+                if (model.vision && model.projectorSizeBytes > 0) panel.addView(TextView(this).apply {
+                    text = "Includes the vision add-on (${mbText(model.projectorSizeBytes)}) so it can see pictures."
+                    textSize = 9f; setTextColor(0xFFC4B5FD.toInt())
+                })
+            }
+        }
+    }
+
+    private fun showModelMenu(model: MobileModel, inMemory: Boolean, hasVision: Boolean) {
+        val options = mutableListOf<Pair<String, () -> Unit>>()
+        options += "Chat" to { launchOnDeviceChat(model) }
+        if (inMemory) options += "Free memory (unload model)" to {
+            scope.launch(Dispatchers.IO) { try { LlamaEngine.getInstance(this@MainActivity).unload() } catch (_: Exception) {}
+                runOnUiThread { log("Unloaded ${model.name}"); renderModelActions(model) } }
+        }
+        if (model.vision && !hasVision) options += "Add vision (see pictures)" to { startDownload(model, true) }
+        options += "Delete from phone" to { confirmDelete(model, inMemory) }
+        AlertDialog.Builder(this, R.style.Theme_NexusV7).setTitle(model.name)
+            .setItems(options.map { it.first }.toTypedArray()) { _, i -> options[i].second() }.show()
+    }
+
+    private fun confirmDelete(model: MobileModel, inMemory: Boolean) {
+        AlertDialog.Builder(this, R.style.Theme_NexusV7)
+            .setTitle("Delete ${model.name}?")
+            .setMessage("This frees ${mbText(downloadManager.getModelFile(model.file).length())} on your phone. You can download it again later.")
+            .setPositiveButton("Delete") { _, _ ->
+                scope.launch(Dispatchers.IO) {
+                    if (inMemory) try { LlamaEngine.getInstance(this@MainActivity).unload() } catch (_: Exception) {}
+                    downloadManager.deleteModel(model.file)
+                    runOnUiThread { log("Deleted: ${model.file}"); displayMobileModels(currentMobileModels); updateStorageStatus() }
+                }
+            }
+            .setNegativeButton("Keep", null).show()
+    }
+
+    private fun startDownload(model: MobileModel, withVision: Boolean) {
+        val serverUrl = prefs.getString("server_url", "") ?: ""
+        if (serverUrl.isEmpty()) { log("Error: No server URL configured"); return }
+        // Android 13+: allow the progress notification (the download works either way).
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 77)
+        }
+        log("Downloading ${model.file}${if (withVision) " + vision add-on" else ""}")
+        ModelDownloadService.start(this, serverUrl, apiClient.getAuthToken(), model.file, withVision)
+        renderModelActions(model)
+    }
+
+    /** Live progress for every row; refreshes the list when a download finishes. */
+    private fun observeDownloads() {
+        scope.launch {
+            var last: Map<String, DownloadState> = emptyMap()
+            DownloadCenter.states.collect { map ->
+                for ((file, st) in map) {
+                    if (last[file] == st) continue
+                    currentMobileModels.firstOrNull { it.file == file }?.let { renderModelActions(it) }
+                    if (st.status == DownloadState.Status.DONE && last[file]?.status != DownloadState.Status.DONE) {
+                        log("Download complete: $file"); updateStorageStatus()
+                        currentMobileModels.firstOrNull { it.file == file }?.let { renderModelActions(it) }
+                    }
+                }
+                last = map
+            }
+        }
     }
 
     private fun launchOnDeviceChat(model: MobileModel) {
@@ -709,7 +911,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(6) }
         })
         subtitleRow.addView(TextView(this).apply { text = "${model.sizeMB} MB"; textSize = 10f; setTextColor(0xFF8B8B9E.toInt()) })
-        info.addView(subtitleRow); row.addView(info)
+        info.addView(subtitleRow); decorateRecommendation(row, info, model.recommendation); row.addView(info)
         val isGGUF = model.method == "GGUF"
         val isDownloaded = isGGUF && downloadManager.isModelDownloaded(model.file)
         if (inferenceMode == "server") {
@@ -756,37 +958,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startModelDownload(filename: String) {
-        if (downloadJobs.containsKey(filename)) { log("Download already in progress: $filename"); return }
         val serverUrl = prefs.getString("server_url", "") ?: ""
         if (serverUrl.isEmpty()) { log("Error: No server URL configured"); return }
-        log("Starting download: $filename")
-        val progressBar = findViewByTag<ProgressBar>("progress_$filename")
-        val progressText = findViewByTag<TextView>("progress_text_$filename")
-        val dlBtn = findViewByTag<Button>("dl_btn_$filename")
-        progressBar?.visibility = View.VISIBLE; progressText?.visibility = View.VISIBLE
-        dlBtn?.isEnabled = false; dlBtn?.text = "..."
-        val job = scope.launch {
-            val result = downloadManager.downloadModel(serverUrl, filename) { downloaded, total ->
-                runOnUiThread {
-                    if (total > 0) {
-                        val pct = ((downloaded * 100) / total).toInt(); progressBar?.progress = pct
-                        progressText?.text = "${downloaded / (1024*1024)}MB / ${total / (1024*1024)}MB  ($pct%)"
-                    }
-                }
-            }
-            downloadJobs.remove(filename)
-            result.fold(
-                onSuccess = { log("Download complete: $filename"); runOnUiThread {
-                    if (inferenceMode == "on_device" && currentMobileModels.isNotEmpty()) displayMobileModels(currentMobileModels)
-                    else displayModels(currentModels); updateStorageStatus()
-                } },
-                onFailure = { e -> log("Download failed: ${e.message}"); runOnUiThread {
-                    progressBar?.visibility = View.GONE; progressText?.visibility = View.GONE
-                    dlBtn?.isEnabled = true; dlBtn?.text = "Retry"
-                } }
-            )
-        }
-        downloadJobs[filename] = job
+        log("Downloading $filename (continues in the background)")
+        ModelDownloadService.start(this, serverUrl, apiClient.getAuthToken(), filename, false)
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -804,6 +979,7 @@ class MainActivity : AppCompatActivity() {
                 putExtra(ChatActivity.EXTRA_MODEL_NAME, model.name); putExtra(ChatActivity.EXTRA_INFERENCE_MODE, ChatActivity.MODE_SERVER)
                 putExtra(ChatActivity.EXTRA_SERVER_URL, serverUrl); putExtra(ChatActivity.EXTRA_MODEL_FILE, model.file)
                 putExtra(ChatActivity.EXTRA_MODEL_METHOD, model.method); putExtra(ChatActivity.EXTRA_AUTH_TOKEN, apiClient.getAuthToken())
+                putExtra(ChatActivity.EXTRA_IS_VLM, model.isVLM)
             })
         } else {
             val modelFile = downloadManager.getModelFile(model.file)
@@ -887,39 +1063,7 @@ class MainActivity : AppCompatActivity() {
         return bm?.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: -1
     }
 
-    private fun startMetricsReporting() {
-        scope.launch {
-            while (isActive && isConnected) {
-                delay(15000); val id = deviceId ?: continue
-                try {
-                    val actManager = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-                    val memInfo = ActivityManager.MemoryInfo(); actManager.getMemoryInfo(memInfo)
-                    val memUsage = ((1.0 - memInfo.availMem.toDouble() / memInfo.totalMem) * 100).toInt()
-                    val chatPrefs = getSharedPreferences("nexus_chat_metrics_v7", Context.MODE_PRIVATE)
-                    apiClient.sendMetrics(id, mapOf(
-                        "cpuUsage" to getCpuUsage(), "memoryUsage" to memUsage, "batteryLevel" to getBatteryLevel(),
-                        "tokensPerSec" to lastTokPerSec, "activeModel" to (activeModelName ?: ""),
-                        "totalInferences" to chatPrefs.getInt("totalInferences", 0),
-                        "totalTokens" to chatPrefs.getInt("totalTokens", 0), "engineType" to "JNI"
-                    ))
-                } catch (_: Exception) {}
-            }
-        }
-    }
-
-    private fun setConnectionStatus(connected: Boolean) {
-        isConnected = connected
-        if (connected) {
-            statusBadge.text = "Online"; statusBadge.setTextColor(0xFF34D399.toInt())
-            statusDot.backgroundTintList = android.content.res.ColorStateList.valueOf(0xFF34D399.toInt())
-        } else if (!isNetworkAvailable) {
-            statusBadge.text = "Offline"; statusBadge.setTextColor(0xFFF87171.toInt())
-            statusDot.backgroundTintList = android.content.res.ColorStateList.valueOf(0xFFF87171.toInt())
-        } else {
-            statusBadge.text = "Disconnected"; statusBadge.setTextColor(0xFF8B8B9E.toInt())
-            statusDot.backgroundTintList = android.content.res.ColorStateList.valueOf(0xFF8B8B9E.toInt())
-        }
-    }
+    private fun setConnectionStatus(@Suppress("UNUSED_PARAMETER") connected: Boolean) { renderStatusPill(ConnectionManager.state.value) }
 
     private fun log(msg: String) { val time = String.format("%tT", Date()); logText.append("[$time] $msg\n"); logScroll.post { logScroll.fullScroll(ScrollView.FOCUS_DOWN) } }
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
@@ -969,18 +1113,11 @@ class MainActivity : AppCompatActivity() {
         networkCallback?.let { cm?.unregisterNetworkCallback(it) }
     }
 
-    private fun updateConnectionStatusForNetwork() {
-        if (!isNetworkAvailable && !isConnected) {
-            statusBadge.text = "Offline"; statusBadge.setTextColor(0xFFF87171.toInt())
-            statusDot.backgroundTintList = android.content.res.ColorStateList.valueOf(0xFFF87171.toInt())
-        } else if (isNetworkAvailable && !isConnected) {
-            statusBadge.text = "Disconnected"; statusBadge.setTextColor(0xFF8B8B9E.toInt())
-            statusDot.backgroundTintList = android.content.res.ColorStateList.valueOf(0xFF8B8B9E.toInt())
-        }
-    }
+    private fun updateConnectionStatusForNetwork() { renderStatusPill(ConnectionManager.state.value); if (isNetworkAvailable) ConnectionManager.reconnectNow() }
 
     override fun onResume() {
         super.onResume()
+        if (ConnectionManager.state.value.status != ConnectionManager.Status.ONLINE) ConnectionManager.reconnectNow()
         if (inferenceMode == "on_device" && currentMobileModels.isNotEmpty()) displayMobileModels(currentMobileModels)
         else if (inferenceMode == "server" && currentModels.isNotEmpty()) displayModels(currentModels)
         val chatPrefs = getSharedPreferences("nexus_chat_metrics_v7", Context.MODE_PRIVATE)

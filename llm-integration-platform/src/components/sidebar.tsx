@@ -5,20 +5,19 @@ import Image from 'next/image';
 import { usePathname } from 'next/navigation';
 import { cn } from '@/lib/utils';
 import {
-  Sparkles, Layers, ChevronLeft, ChevronRight,
-  MessageSquare, Rocket, Activity, Menu, X, Zap, Sun, Moon, LogOut, Eye, Shield, Loader2,
+  Sparkles, ChevronLeft, ChevronRight,
+  MessageSquare, Menu, X, Zap, Sun, Moon, LogOut, Loader2, MonitorSmartphone, Settings as SettingsIcon, HelpCircle,
+  Hammer,
 } from 'lucide-react';
 import { useState, useEffect, createContext, useContext, useCallback } from 'react';
 import { useTheme } from '@/components/theme-provider';
-import { useUser } from '@/components/user-provider';
 
 const NAV_ITEMS = [
   { href: '/', label: 'Home', icon: Sparkles, color: 'text-primary' },
-  { href: '/pipeline', label: 'Pipeline', icon: Layers, color: 'text-violet-400' },
-  { href: '/chat', label: 'Chat', icon: MessageSquare, color: 'text-emerald-400' },
-  { href: '/vision', label: 'Vision', icon: Eye, color: 'text-amber-400' },
-  { href: '/deploy', label: 'Deploy', icon: Rocket, color: 'text-orange-400' },
-  { href: '/monitor', label: 'Monitor', icon: Activity, color: 'text-cyan-400' },
+  { href: '/chat', label: 'Chat', icon: MessageSquare, color: 'text-emerald-400', slug: 'chat', match: ['/chat', '/vision'] },
+  { href: '/studio', label: 'Studio', icon: Hammer, color: 'text-lime-400', slug: 'studio', match: ['/studio', '/pipeline'] },
+  { href: '/devices', label: 'Devices', icon: MonitorSmartphone, color: 'text-orange-400', slug: 'devices', match: ['/devices', '/deploy', '/monitor', '/remote'] },
+  { href: '/profile', label: 'Settings', icon: SettingsIcon, color: 'text-sky-400', slug: 'settings', match: ['/profile', '/gateway', '/admin', '/admin/providers', '/settings'] },
 ];
 
 // Context to share mobile menu + sidebar collapsed state
@@ -66,8 +65,6 @@ export function Sidebar() {
   const { mobileOpen, setMobileOpen, collapsed, setCollapsed } = useMobileMenu();
   const { theme, toggleTheme } = useTheme();
   const [loggingOut, setLoggingOut] = useState(false);
-  const { user } = useUser();
-  const userInfo = user ? { name: user.name, role: user.role } : null;
 
   // Active tasks polling
   interface ActiveTask {
@@ -166,11 +163,12 @@ export function Sidebar() {
           </button>
         )}
         {NAV_ITEMS.map((item) => {
-          const isActive = pathname === item.href;
+          const isActive = item.match ? item.match.some(m => pathname === m || pathname.startsWith(m + '/')) : pathname === item.href;
           return (
             <Link
               key={item.href}
               href={item.href}
+              data-tour={`nav-${item.slug || (item.href === '/' ? 'home' : item.href.slice(1))}`}
               onClick={closeMobile}
               className={cn(
                 'group flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-medium transition-colors duration-150 relative select-none',
@@ -198,40 +196,6 @@ export function Sidebar() {
             </Link>
           );
         })}
-        {/* Admin nav link — only visible to admins */}
-        {userInfo?.role === 'admin' && (
-          <>
-            <div className="my-1 border-t border-white/[0.04]" />
-            <Link
-              href="/admin"
-              onClick={closeMobile}
-              className={cn(
-                'group flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-medium transition-colors duration-150 relative select-none',
-                collapsed && 'justify-center px-0',
-                pathname === '/admin'
-                  ? 'bg-primary/10 text-foreground shadow-sm'
-                  : 'text-muted-foreground hover:bg-accent/80 hover:text-foreground active:bg-accent'
-              )}
-              title={collapsed ? 'Admin' : undefined}
-              aria-current={pathname === '/admin' ? 'page' : undefined}
-            >
-              {pathname === '/admin' && (
-                <div className="absolute -left-3 top-1/2 -translate-y-1/2 w-0.5 h-5 rounded-full bg-primary" />
-              )}
-              <div className={cn(
-                'h-8 w-8 rounded-lg flex items-center justify-center shrink-0 pointer-events-none transition-colors',
-                pathname === '/admin' ? 'bg-primary/10' : 'bg-transparent group-hover:bg-accent/50'
-              )}>
-                <Shield className={cn(
-                  'h-[18px] w-[18px] transition-colors',
-                  pathname === '/admin' ? 'text-amber-400' : 'group-hover:text-foreground'
-                )} />
-              </div>
-              {(!collapsed || mobileOpen) && <span className="pointer-events-none">Admin</span>}
-            </Link>
-          </>
-        )}
-
         {/* Running Tasks Indicator */}
         {activeTasks.length > 0 && (
           <>
@@ -291,6 +255,17 @@ export function Sidebar() {
 
       {/* Theme toggle + Status footer */}
       <div className="p-3 mt-auto space-y-2.5">
+        {/* Replay the guided tour */}
+        <button
+          data-tour="tour-replay"
+          onClick={() => window.dispatchEvent(new CustomEvent('nexus-start-tour'))}
+          className={cn('w-full flex items-center gap-3 rounded-xl px-3 py-3 text-sm font-medium text-muted-foreground hover:bg-accent/80 hover:text-foreground transition-colors', collapsed && !mobileOpen && 'justify-center px-0')}
+          title="Take the tour"
+        >
+          <HelpCircle className="h-[18px] w-[18px] text-primary" />
+          {(!collapsed || mobileOpen) && <span>Take the tour</span>}
+        </button>
+
         {/* Theme Toggle */}
         {(!collapsed || mobileOpen) ? (
           <button

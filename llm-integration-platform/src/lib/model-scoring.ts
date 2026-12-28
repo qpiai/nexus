@@ -11,14 +11,34 @@ import {
   SUPPORTED_MODELS,
   SupportedModel,
   RAM_SAFETY_FACTOR,
+  VRAM_SAFETY_FACTOR,
+  METHOD_BITS,
   lookupGPUBandwidth,
+  lookupGPUVRAM,
 } from './constants';
+import { runtimeFor, runtimeRejection, type RuntimeProfile } from './runtime-profiles';
 
 // ── Types ────────────────────────────────────────────────────────────
 
 export type FitLevel = 'perfect' | 'good' | 'marginal' | 'too_tight';
 export type RunMode = 'gpu' | 'moe_offload' | 'cpu_offload' | 'cpu_only';
 export type UseCase = 'general' | 'coding' | 'reasoning' | 'chat' | 'multimodal' | 'embedding';
+
+/** Preferences derived from the user's (optional) task profile. All fields optional. */
+export interface TaskPrefs {
+  useCase?: UseCase;
+  /** Agents / tool calling: prefer models with tool-call support. */
+  wantsTools?: boolean;
+  /** Reasoning: prefer thinking models. */
+  wantsThinking?: boolean;
+  /** Vision: only models that accept images. */
+  wantsVision?: boolean;
+  /** Coding: prefer code-strong models. */
+  wantsCoding?: boolean;
+  priority?: 'quality' | 'balanced' | 'speed' | 'efficiency';
+  /** Minimum context window the user needs (tokens). Also used for the KV-cache estimate. */
+  minContext?: number;
+}
 
 export interface ScoreComponents {
   quality: number;
@@ -45,6 +65,10 @@ export interface ModelFit {
   compositeScore: number;
   isMoE: boolean;
   activeParamsB?: number;
+  /** Context size the memory estimate assumes. */
+  contextTokens?: number;
+  /** Plain-language reasons for the score (task matches, recency, run mode). */
+  reasons?: string[];
 }
 
 export interface HardwareProfile {
@@ -127,8 +151,8 @@ const QUANT_QUALITY_PENALTY: Record<string, number> = {
   'Q6_K': -1,
   'Q5_K_M': -2,
   'Q4_K_M': -5,
-  'Q3_K_M': -8,
-  'Q2_K': -12,
+  'Q3_K_M': -15,  // below 4 bits quality drops steeply (non-QAT)
+  'Q2_K': -30,
   'mlx-8bit': 0,
   'mlx-4bit': -4,
   'AWQ-4bit': -3,
@@ -150,7 +174,7 @@ const USE_CASE_WEIGHTS: Record<UseCase, [number, number, number, number]> = {
 
 /** Family reputation bumps */
 const FAMILY_QUALITY_BUMP: Record<string, number> = {
-  deepseek: 3, qwen: 2, llama: 2, mistral: 1, gemma: 1, smollm: 0, phi: 0, lfm: 1,
+  qwen: 2, ornith: 2, gemma: 1, lfm: 1, granite: 1, 'gpt-oss': 1, nemotron: 1, llama: 0, mistral: 0, deepseek: 0, smollm: 0, phi: 0, minicpm: 0,
 };
 
 /** Quantization key → display bits */
@@ -168,14 +192,43 @@ function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
 }
 
-function baseQualityScore(paramB: number): number {
-  if (paramB < 1) return 30;
-  if (paramB < 3) return 45;
-  if (paramB < 7) return 60;
-  if (paramB < 10) return 75;
-  if (paramB < 20) return 82;
-  if (paramB < 40) return 89;
-  return 95;
+/** Capability prior from size: smooth log curve (0.35B≈36, 1.5B≈48, 4B≈63, 9B≈77, 27B≈97→95). */
+export function baseQualityScore(paramB: number): number {
+  return clamp(30 + 14 * Math.log2(1 + Math.max(0, paramB)), 0, 95);
+}
+
+/**
+ * Methods a device can actually run with Nexus clients. Desktop/laptop/mobile/edge run llama.cpp
+ * (GGUF), Apple devices also run MLX. AWQ/GPTQ/FP16 safetensors need a CUDA Python server runtime.
+ */
+export function deployableMethods(hw: HardwareProfile): Set<string> {
+  return new Set(runtimeFor(hw).formats);
+}
+
+/** Typical sustained memory bandwidth (GB/s) available to CPU inference, by device class. */
+export const CPU_BANDWIDTH_GBS: Record<string, number> = {
+  edge: 17, mobile: 50, laptop: 70, desktop: 80, server: 200,
+};
+
+/**
+ * Parameter count used for the quality prior. Dense: total. MoE: geometric mean of total and
+ * active parameters (a common approximation of an MoE's dense-equivalent capability).
+ */
+export function qualityParamB(paramB: number, activeParamB?: number): number {
+  if (!activeParamB || activeParamB >= paramB) return paramB;
+  return Math.sqrt(paramB * activeParamB);
+}
+
+/** Newer releases tend to be stronger per parameter. Small, bounded bump. */
+export function recencyBump(releasedAt?: string, now = Date.now()): number {
+  if (!releasedAt) return 0;
+  const t = Date.parse(releasedAt);
+  if (!Number.isFinite(t)) return 0;
+  const months = (now - t) / (30 * 24 * 3600 * 1000);
+  if (months <= 6) return 4;
+  if (months <= 12) return 2;
+  if (months >= 24) return -3;
+  return -1; // 12-24 months
 }
 
 function detectAppleSilicon(device: DeviceInput): boolean {
@@ -194,7 +247,7 @@ function extractGPUVRAM(gpuInfo: string): number | null {
 export function buildHardwareProfile(device: DeviceInput): HardwareProfile {
   const isApple = detectAppleSilicon(device);
   const bandwidth = lookupGPUBandwidth(device.gpuInfo || '');
-  const gpuVRAM = device.gpuVRAMGB ?? extractGPUVRAM(device.gpuInfo || '');
+  const gpuVRAM = device.gpuVRAMGB ?? extractGPUVRAM(device.gpuInfo || '') ?? lookupGPUVRAM(device.gpuInfo || '', device.deviceType);
 
   return {
     totalRAMGB: device.ramGB,
@@ -235,6 +288,14 @@ export function estimateTPS(
       runMode === 'moe_offload' ? 0.8 :
       runMode === 'cpu_offload' ? 0.5 : 1.0;
     return Math.max(rawTPS * modeFactor, 0.1);
+  }
+
+  // CPU-only: token generation is memory-bandwidth bound — bytes read per token ≈ model size.
+  if (runMode === 'cpu_only' && !hw.isAppleSilicon) {
+    const bw = CPU_BANDWIDTH_GBS[hw.deviceType] ?? 50;
+    const bytesPerParam = QUANT_BYTES_PER_PARAM[quantKey] ?? 0.5;
+    const modelGB = Math.max(paramB * bytesPerParam, 0.05);
+    return Math.max((bw / modelGB) * 0.5, 0.1);
   }
 
   // Fallback: fixed-constant approach
@@ -350,10 +411,11 @@ function determineRunMode(hw: HardwareProfile, memGB: number): RunMode {
     return 'gpu';
   }
   if (hasGPU && hw.gpuVRAMGB) {
-    if (memGB <= hw.gpuVRAMGB) return 'gpu';
+    if (memGB <= hw.gpuVRAMGB * VRAM_SAFETY_FACTOR) return 'gpu';
     if (memGB <= hw.gpuVRAMGB * 1.5) return 'cpu_offload';
   }
-  if (hasGPU) return 'gpu';
+  // GPU present but its memory is unknown: don't assume the model fits on it.
+  if (hasGPU) return 'cpu_offload';
   return 'cpu_only';
 }
 
@@ -378,18 +440,21 @@ export function scoreQuality(paramB: number, family: string, quantKey: string, u
 
 export function scoreSpeed(estimatedTPS: number, useCase: UseCase): number {
   const targets: Record<UseCase, number> = {
-    general: 40, coding: 40, chat: 40, reasoning: 25, multimodal: 40, embedding: 200,
+    // Interactive targets: ~15-25 tok/s already reads comfortably; reasoning tolerates slower.
+    general: 20, coding: 30, chat: 25, reasoning: 15, multimodal: 20, embedding: 200,
   };
-  return clamp((estimatedTPS / targets[useCase]) * 100, 0, 100);
+  // Diminishing returns: beyond reading speed, extra tok/s matters less than quality.
+  return clamp(Math.sqrt(Math.max(estimatedTPS, 0) / targets[useCase]) * 100, 0, 100);
 }
 
+/** Rewards headroom: the device keeps working when other apps need memory. */
 export function scoreFit(memRequired: number, memAvailable: number): number {
   if (memAvailable <= 0 || memRequired > memAvailable) return 0;
   const ratio = memRequired / memAvailable;
-  if (ratio <= 0.5) return 60 + (ratio / 0.5) * 40;
-  if (ratio <= 0.8) return 100;
-  if (ratio <= 0.9) return 70;
-  return 50;
+  if (ratio <= 0.6) return 100;
+  if (ratio <= 0.8) return 100 - ((ratio - 0.6) / 0.2) * 30; // 100 → 70
+  if (ratio <= 0.9) return 50;
+  return 30;
 }
 
 export function scoreContext(contextLength: number, useCase: UseCase): number {
@@ -410,62 +475,139 @@ export function computeCompositeScore(scores: ScoreComponents, useCase: UseCase)
 
 // ── Main entry point ─────────────────────────────────────────────────
 
-export function scoreAllModels(device: DeviceInput, useCase?: UseCase): ModelFit[] {
+/** Composite weights [quality, speed, fit, context] for a use case, overridden by an explicit priority. */
+export function weightsFor(uc: UseCase, priority?: TaskPrefs['priority']): [number, number, number, number] {
+  return priority ? PRIORITY_WEIGHTS[priority] : USE_CASE_WEIGHTS[uc];
+}
+
+const PRIORITY_WEIGHTS: Record<NonNullable<TaskPrefs['priority']>, [number, number, number, number]> = {
+  quality:    [0.60, 0.15, 0.15, 0.10],
+  balanced:   [0.45, 0.30, 0.15, 0.10],
+  speed:      [0.30, 0.50, 0.10, 0.10],
+  efficiency: [0.30, 0.35, 0.25, 0.10],
+};
+
+/** Every quantization of a model that the platform supports and that fits the usable RAM budget. */
+export function fittingQuantizations(
+  model: SupportedModel,
+  hw: HardwareProfile,
+  contextTokens: number,
+  runtimeOverride?: RuntimeProfile,
+): { quantKey: string; bitsPerWeight: number; method: string; memGB: number; ctx: number }[] {
+  const runtime = runtimeOverride ?? runtimeFor(hw);
+  // Hard gate: only formats the target runtime runs, and only if it supports this architecture.
+  const methods = model.methods.filter(m => runtimeRejection(runtime, m, model.ggufArch) === null);
+  const out: { quantKey: string; bitsPerWeight: number; method: string; memGB: number; ctx: number }[] = [];
+  const add = (quantKey: string, method: string) => {
+    const bits = QUANT_BITS[quantKey] ?? 4;
+    // 2-bit (non-BitNet) builds lose too much quality to recommend automatically.
+    if (bits < 3 && method !== 'BitNet') return;
+    // Only widths the platform can actually produce (e.g. GGUF has no 6-bit option here).
+    const key = Object.keys(METHOD_BITS).find(k => k.toUpperCase() === method.toUpperCase());
+    if (!key || !METHOD_BITS[key].includes(bits)) return;
+    const paramB = model.paramB ?? 1;
+    for (const ctx of [contextTokens, Math.floor(contextTokens / 2)]) {
+      if (ctx < 1024) continue;
+      const memGB = estimateMemoryGB(paramB, quantKey, ctx);
+      if (memGB <= hw.usableRAMGB) { out.push({ quantKey, bitsPerWeight: bits, method, memGB, ctx }); return; }
+    }
+  };
+  if (hw.isAppleSilicon && methods.includes('MLX')) for (const q of MLX_QUANT_HIERARCHY) add(q, 'MLX');
+  if (methods.includes('GGUF')) for (const q of GGUF_QUANT_HIERARCHY) add(q, 'GGUF');
+  if (methods.includes('AWQ')) for (const q of AWQ_QUANT_HIERARCHY) add(q, 'AWQ');
+  if (methods.includes('GPTQ')) for (const q of GPTQ_QUANT_HIERARCHY) add(q, 'GPTQ');
+  if (methods.includes('FP16')) add('FP16', 'FP16');
+  if (methods.includes('BitNet')) add('BitNet-1bit', 'BitNet');
+  return out;
+}
+
+/**
+ * Rank every catalog model for a device. For each model, EVERY supported quantization that fits is
+ * scored and the best one is kept — so a 9B at Q4 that runs fully on the GPU is compared fairly
+ * against a 1.5B at FP16 (the old rule only ever tried the highest precision that fit).
+ */
+export function scoreAllModels(device: DeviceInput, useCase?: UseCase, prefs: TaskPrefs = {}, runtime?: RuntimeProfile): ModelFit[] {
   const hw = buildHardwareProfile(device);
-  const uc = useCase ?? 'general';
+  const uc = prefs.useCase ?? useCase ?? 'general';
+  const minCtx = prefs.minContext ?? 0;
   const results: ModelFit[] = [];
 
   for (const model of SUPPORTED_MODELS) {
     if (model.modelType !== 'LLM' && model.modelType !== 'VLM') continue;
+    const caps = model.capabilities ?? [];
+    const canSeeImages = model.isVLM || caps.includes('vision');
+    if (prefs.wantsVision && !canSeeImages) continue;
+    const ctxMax = model.contextLength ?? 4096;
+    if (minCtx && ctxMax < minCtx) continue;
+
     const paramB = model.paramB ?? 1;
+    const speedParamB = model.activeParamB ?? paramB; // MoE: tokens only touch the active experts
+    const estCtx = Math.max(Math.min(ctxMax, 8192), Math.min(minCtx, ctxMax));
 
-    const bestQuant = selectBestQuantization(model, hw);
-    if (!bestQuant) continue;
+    let best: ModelFit | null = null;
+    for (const q of fittingQuantizations(model, hw, estCtx, runtime)) {
+      if (minCtx && q.ctx < minCtx) continue; // halved context would break the user's requirement
+      const runMode = determineRunMode(hw, q.memGB);
+      const tps = estimateTPS(speedParamB, q.quantKey, hw, runMode);
+      const fitLevel = scoreFitLevel(q.memGB, hw.usableRAMGB, runMode);
 
-    const runMode = determineRunMode(hw, bestQuant.memGB);
-    const tps = estimateTPS(paramB, bestQuant.quantKey, hw, runMode);
-    const fitLevel = scoreFitLevel(bestQuant.memGB, hw.usableRAMGB, runMode);
+      const reasons: string[] = [];
+      let quality = scoreQuality(qualityParamB(paramB, model.activeParamB), model.family, q.quantKey, uc) + recencyBump(model.releasedAt);
+      if (prefs.wantsTools) {
+        if (caps.includes('tools')) { quality += 8; reasons.push('supports tool calling'); } else quality -= 10;
+      }
+      if (prefs.wantsThinking && caps.includes('thinking')) { quality += 5; reasons.push('thinking/reasoning mode'); }
+      if (prefs.wantsCoding && caps.includes('coding')) { quality += 6; reasons.push('code-strong'); }
+      if (prefs.wantsVision) reasons.push('accepts images');
+      quality = clamp(quality, 0, 100);
+      if (runMode === 'gpu') reasons.push('fits fully on the GPU');
 
-    const scores: ScoreComponents = {
-      quality: scoreQuality(paramB, model.family, bestQuant.quantKey, uc),
-      speed: scoreSpeed(tps, uc),
-      fit: scoreFit(bestQuant.memGB, hw.usableRAMGB),
-      context: scoreContext(model.contextLength ?? 4096, uc),
-    };
-    const composite = computeCompositeScore(scores, uc);
+      const scores: ScoreComponents = {
+        quality,
+        speed: scoreSpeed(tps, uc),
+        fit: scoreFit(q.memGB, hw.usableRAMGB),
+        context: scoreContext(ctxMax, uc),
+      };
+      const w = prefs.priority ? PRIORITY_WEIGHTS[prefs.priority] : USE_CASE_WEIGHTS[uc];
+      const composite = Math.round((scores.quality * w[0] + scores.speed * w[1] + scores.fit * w[2] + scores.context * w[3]) * 10) / 10;
 
-    results.push({
-      modelName: model.name,
-      repoId: model.repoId,
-      paramB,
-      family: model.family,
-      quantization: bestQuant.quantKey,
-      bitsPerWeight: bestQuant.bitsPerWeight,
-      method: bestQuant.method,
-      estimatedMemoryGB: Math.round(bestQuant.memGB * 100) / 100,
-      availableMemoryGB: Math.round(hw.usableRAMGB * 100) / 100,
-      memoryUtilization: Math.round((bestQuant.memGB / hw.usableRAMGB) * 1000) / 1000,
-      fitLevel,
-      estimatedTPS: Math.round(tps * 10) / 10,
-      runMode,
-      scores,
-      compositeScore: composite,
-      isMoE: model.isMoE ?? false,
-      activeParamsB: model.activeExperts ? paramB * (model.activeExperts / (model.numExperts ?? 1)) : undefined,
-    });
+      const fit: ModelFit = {
+        modelName: model.name,
+        repoId: model.repoId,
+        paramB,
+        family: model.family,
+        quantization: q.quantKey,
+        bitsPerWeight: q.bitsPerWeight,
+        method: q.method,
+        estimatedMemoryGB: Math.round(q.memGB * 100) / 100,
+        availableMemoryGB: Math.round(hw.usableRAMGB * 100) / 100,
+        memoryUtilization: Math.round((q.memGB / hw.usableRAMGB) * 1000) / 1000,
+        fitLevel,
+        estimatedTPS: Math.round(tps * 10) / 10,
+        runMode,
+        scores,
+        compositeScore: composite,
+        isMoE: model.isMoE ?? false,
+        activeParamsB: model.activeParamB ?? (model.activeExperts ? paramB * (model.activeExperts / (model.numExperts ?? 1)) : undefined),
+        contextTokens: q.ctx,
+        reasons,
+      };
+      // Below 4 bits quality falls off a cliff: such builds only win if nothing >= 4-bit fits.
+      const better = !best
+        || (fit.bitsPerWeight >= 4 && best.bitsPerWeight < 4)
+        || ((fit.bitsPerWeight >= 4) === (best.bitsPerWeight >= 4) && fit.compositeScore > best.compositeScore);
+      if (better) best = fit;
+    }
+    if (best) results.push(best);
   }
 
-  // Sort: compositeScore DESC, then fitLevel priority
   const fitOrder: Record<FitLevel, number> = { perfect: 0, good: 1, marginal: 2, too_tight: 3 };
   results.sort((a, b) => {
     if (b.compositeScore !== a.compositeScore) return b.compositeScore - a.compositeScore;
     return fitOrder[a.fitLevel] - fitOrder[b.fitLevel];
   });
-
   return results;
 }
-
-// ── Formatting for agent prompts ─────────────────────────────────────
 
 export function formatScoredModelsForPrompt(fits: ModelFit[], topN?: number): string {
   const top = fits.slice(0, topN ?? 15);

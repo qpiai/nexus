@@ -1,0 +1,655 @@
+{
+  "commit": "see git rev-parse HEAD of nexus/",
+  "catalogSize": 36,
+  "nexusBenchSubsetSize": 7,
+  "table3": {
+    "CPU-only (8 cores)": {
+      "1": "Qwen 3 0.6B / BitNet-1bit",
+      "2": "Qwen 2.5 0.5B / Q8_0",
+      "4": "SmolLM2 360M / FP16",
+      "8": "SmolLM2 135M / FP16",
+      "12": "SmolLM2 135M / FP16",
+      "16": "DeepSeek-R1 7B / Q8_0",
+      "32": "DeepSeek-R1 7B / FP16",
+      "64": "Mistral Small 24B / Q8_0",
+      "128": "Mistral Small 24B / FP16"
+    },
+    "RTX 4090": {
+      "1": "Llama 3.2 1B / BitNet-1bit",
+      "2": "Qwen 2.5 0.5B / Q8_0",
+      "4": "DeepSeek-R1 1.5B / Q8_0",
+      "8": "Llama 3.1 8B / AWQ-4bit",
+      "12": "Qwen 3 8B / Q6_K",
+      "16": "DeepSeek-R1 7B / Q8_0",
+      "32": "DeepSeek-R1 7B / FP16",
+      "64": "DeepSeek-R1 7B / FP16",
+      "128": "DeepSeek-R1 7B / FP16"
+    },
+    "Apple M3 Pro": {
+      "1": "Llama 3.2 1B / BitNet-1bit",
+      "2": "Qwen 2.5 0.5B / mlx-8bit",
+      "4": "DeepSeek-R1 1.5B / mlx-8bit",
+      "8": "Llama 3.2 1B / FP16",
+      "12": "Llama 3.2 1B / FP16",
+      "16": "Llama 3.2 1B / FP16",
+      "32": "Llama 3.2 1B / FP16",
+      "64": "Llama 3.2 1B / FP16",
+      "128": "Llama 3.2 1B / FP16"
+    }
+  },
+  "grid": {
+    "ram": [
+      1,
+      2,
+      3,
+      4,
+      6,
+      8,
+      10,
+      12
+    ],
+    "cores": [
+      1,
+      2
+    ],
+    "tau": [
+      0,
+      5,
+      10,
+      20
+    ],
+    "scenarios": 64
+  },
+  "gridFullCatalogSub1BCount": 64,
+  "gridNexusSubsetSmallestCount": 56,
+  "gridNexusSubsetPickCounts": {
+    "Qwen 3 0.6B / BitNet-1bit": 8,
+    "SmolLM2 135M / FP16": 56
+  },
+  "cpuSweep1to128": {
+    "total": 128,
+    "top1BCount": 15
+  },
+  "appleSweepGE8GB": {
+    "total": 11,
+    "top1_5BCount": 11
+  },
+  "scenarios": [
+    {
+      "ram": 1,
+      "cores": 1,
+      "tau": 0,
+      "fullCatalogPick": "Qwen 3 0.6B / BitNet-1bit",
+      "fullCatalogParamB": 0.6,
+      "nexusSubsetPick": "Qwen 3 0.6B / BitNet-1bit",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 1,
+      "cores": 1,
+      "tau": 5,
+      "fullCatalogPick": "Qwen 3 0.6B / BitNet-1bit",
+      "fullCatalogParamB": 0.6,
+      "nexusSubsetPick": "Qwen 3 0.6B / BitNet-1bit",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 1,
+      "cores": 1,
+      "tau": 10,
+      "fullCatalogPick": "Qwen 3 0.6B / BitNet-1bit",
+      "fullCatalogParamB": 0.6,
+      "nexusSubsetPick": "Qwen 3 0.6B / BitNet-1bit",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 1,
+      "cores": 1,
+      "tau": 20,
+      "fullCatalogPick": "Qwen 3 0.6B / BitNet-1bit",
+      "fullCatalogParamB": 0.6,
+      "nexusSubsetPick": "Qwen 3 0.6B / BitNet-1bit",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 1,
+      "cores": 2,
+      "tau": 0,
+      "fullCatalogPick": "Qwen 3 0.6B / BitNet-1bit",
+      "fullCatalogParamB": 0.6,
+      "nexusSubsetPick": "Qwen 3 0.6B / BitNet-1bit",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 1,
+      "cores": 2,
+      "tau": 5,
+      "fullCatalogPick": "Qwen 3 0.6B / BitNet-1bit",
+      "fullCatalogParamB": 0.6,
+      "nexusSubsetPick": "Qwen 3 0.6B / BitNet-1bit",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 1,
+      "cores": 2,
+      "tau": 10,
+      "fullCatalogPick": "Qwen 3 0.6B / BitNet-1bit",
+      "fullCatalogParamB": 0.6,
+      "nexusSubsetPick": "Qwen 3 0.6B / BitNet-1bit",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 1,
+      "cores": 2,
+      "tau": 20,
+      "fullCatalogPick": "Qwen 3 0.6B / BitNet-1bit",
+      "fullCatalogParamB": 0.6,
+      "nexusSubsetPick": "Qwen 3 0.6B / BitNet-1bit",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 2,
+      "cores": 1,
+      "tau": 0,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 2,
+      "cores": 1,
+      "tau": 5,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 2,
+      "cores": 1,
+      "tau": 10,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 2,
+      "cores": 1,
+      "tau": 20,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 2,
+      "cores": 2,
+      "tau": 0,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 2,
+      "cores": 2,
+      "tau": 5,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 2,
+      "cores": 2,
+      "tau": 10,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 2,
+      "cores": 2,
+      "tau": 20,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 3,
+      "cores": 1,
+      "tau": 0,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 3,
+      "cores": 1,
+      "tau": 5,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 3,
+      "cores": 1,
+      "tau": 10,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 3,
+      "cores": 1,
+      "tau": 20,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 3,
+      "cores": 2,
+      "tau": 0,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 3,
+      "cores": 2,
+      "tau": 5,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 3,
+      "cores": 2,
+      "tau": 10,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 3,
+      "cores": 2,
+      "tau": 20,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 4,
+      "cores": 1,
+      "tau": 0,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 4,
+      "cores": 1,
+      "tau": 5,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 4,
+      "cores": 1,
+      "tau": 10,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 4,
+      "cores": 1,
+      "tau": 20,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 4,
+      "cores": 2,
+      "tau": 0,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 4,
+      "cores": 2,
+      "tau": 5,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 4,
+      "cores": 2,
+      "tau": 10,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 4,
+      "cores": 2,
+      "tau": 20,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 6,
+      "cores": 1,
+      "tau": 0,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 6,
+      "cores": 1,
+      "tau": 5,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 6,
+      "cores": 1,
+      "tau": 10,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 6,
+      "cores": 1,
+      "tau": 20,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 6,
+      "cores": 2,
+      "tau": 0,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 6,
+      "cores": 2,
+      "tau": 5,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 6,
+      "cores": 2,
+      "tau": 10,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 6,
+      "cores": 2,
+      "tau": 20,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 8,
+      "cores": 1,
+      "tau": 0,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 8,
+      "cores": 1,
+      "tau": 5,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 8,
+      "cores": 1,
+      "tau": 10,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 8,
+      "cores": 1,
+      "tau": 20,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 8,
+      "cores": 2,
+      "tau": 0,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 8,
+      "cores": 2,
+      "tau": 5,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 8,
+      "cores": 2,
+      "tau": 10,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 8,
+      "cores": 2,
+      "tau": 20,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 10,
+      "cores": 1,
+      "tau": 0,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 10,
+      "cores": 1,
+      "tau": 5,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 10,
+      "cores": 1,
+      "tau": 10,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 10,
+      "cores": 1,
+      "tau": 20,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 10,
+      "cores": 2,
+      "tau": 0,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 10,
+      "cores": 2,
+      "tau": 5,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 10,
+      "cores": 2,
+      "tau": 10,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 10,
+      "cores": 2,
+      "tau": 20,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 12,
+      "cores": 1,
+      "tau": 0,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 12,
+      "cores": 1,
+      "tau": 5,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 12,
+      "cores": 1,
+      "tau": 10,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 12,
+      "cores": 1,
+      "tau": 20,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 12,
+      "cores": 2,
+      "tau": 0,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 12,
+      "cores": 2,
+      "tau": 5,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 12,
+      "cores": 2,
+      "tau": 10,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 12,
+      "cores": 2,
+      "tau": 20,
+      "fullCatalogPick": "SmolLM2 135M / FP16",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / FP16",
+      "nexusSubsetParamB": 0.135
+    }
+  ]
+}

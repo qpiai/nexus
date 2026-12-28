@@ -27,7 +27,7 @@ err()  { echo -e "\033[1;31m[ERR ]\033[0m $*"; }
 
 setup_gguf() {
     local VENV="$VENVS_DIR/gguf"
-    local SITE_PKG="$VENV/lib/python$PY_VER/site-packages"
+    local SITE_PKG="$VENV"  # flat layout: the scripts put venvs/<name> on sys.path
     info "Setting up GGUF venv at $VENV"
 
     mkdir -p "$SITE_PKG"
@@ -46,7 +46,7 @@ setup_gguf() {
 
 setup_awq() {
     local VENV="$VENVS_DIR/awq"
-    local SITE_PKG="$VENV/lib/python$PY_VER/site-packages"
+    local SITE_PKG="$VENV"  # flat layout: the scripts put venvs/<name> on sys.path
     info "Setting up AWQ venv at $VENV"
 
     mkdir -p "$SITE_PKG"
@@ -67,27 +67,27 @@ setup_awq() {
 
 setup_gptq() {
     local VENV="$VENVS_DIR/gptq"
-    local SITE_PKG="$VENV/lib/python$PY_VER/site-packages"
+    local SITE_PKG="$VENV"  # flat layout: the scripts put venvs/<name> on sys.path
     info "Setting up GPTQ venv at $VENV"
 
     mkdir -p "$SITE_PKG"
     pip install --target="$SITE_PKG" $PIP_FLAGS \
-        "auto-gptq>=0.7" \
-        "transformers>=4.45" \
-        "huggingface-hub>=0.20" \
-        "accelerate>=0.25" \
+        "auto-gptq==0.7.1" \
+        "transformers==4.46.3" "tokenizers==0.20.3" \
+        "huggingface-hub==0.26.2" \
+        "accelerate==1.1.1" "peft==0.13.2" "optimum==1.23.3" \
         "safetensors" \
         "sentencepiece" \
         "protobuf" \
         "numpy" \
-        "datasets" 2>&1 | tail -5
+        "datasets==3.1.0" 2>&1 | tail -5
 
     ok "GPTQ venv ready at $SITE_PKG"
 }
 
 setup_bitnet() {
     local VENV="$VENVS_DIR/bitnet"
-    local SITE_PKG="$VENV/lib/python$PY_VER/site-packages"
+    local SITE_PKG="$VENV"  # flat layout: the scripts put venvs/<name> on sys.path
     info "Setting up BitNet venv at $VENV"
 
     mkdir -p "$SITE_PKG"
@@ -112,7 +112,7 @@ setup_mlx() {
     fi
 
     local VENV="$VENVS_DIR/mlx"
-    local SITE_PKG="$VENV/lib/python$PY_VER/site-packages"
+    local SITE_PKG="$VENV"  # flat layout: the scripts put venvs/<name> on sys.path
     info "Setting up MLX venv at $VENV"
 
     mkdir -p "$SITE_PKG"

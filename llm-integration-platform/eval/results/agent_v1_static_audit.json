@@ -1,0 +1,137 @@
+{
+  "generatedAt": "2026-11-09T08:43:49.790542+00:00",
+  "v1_tools_total": 20,
+  "v1_server_tools": 19,
+  "v1_server_tools_ok": 19,
+  "rows": [
+    {
+      "tool": "list_models",
+      "method": "GET",
+      "endpoint": "/api/chat/models",
+      "status": "ok"
+    },
+    {
+      "tool": "quantize",
+      "method": "POST",
+      "endpoint": "/api/quantization/run",
+      "status": "ok"
+    },
+    {
+      "tool": "quantize_status",
+      "method": "GET",
+      "endpoint": "/api/quantization/status",
+      "status": "ok"
+    },
+    {
+      "tool": "stop_quantize",
+      "method": "POST",
+      "endpoint": "/api/quantization/stop",
+      "status": "ok"
+    },
+    {
+      "tool": "start_finetune",
+      "method": "POST",
+      "endpoint": "/api/finetune/run",
+      "status": "ok"
+    },
+    {
+      "tool": "finetune_status",
+      "method": "GET",
+      "endpoint": "/api/finetune/status",
+      "status": "ok"
+    },
+    {
+      "tool": "stop_finetune",
+      "method": "POST",
+      "endpoint": "/api/finetune/stop",
+      "status": "ok"
+    },
+    {
+      "tool": "list_datasets",
+      "method": "GET",
+      "endpoint": "/api/finetune/datasets",
+      "status": "ok"
+    },
+    {
+      "tool": "list_finetune_models",
+      "method": "GET",
+      "endpoint": "/api/finetune/models",
+      "status": "ok"
+    },
+    {
+      "tool": "start_deployment",
+      "method": "POST",
+      "endpoint": "/api/deploy/start",
+      "status": "ok"
+    },
+    {
+      "tool": "list_deployments",
+      "method": "GET",
+      "endpoint": "/api/deploy/list",
+      "status": "ok"
+    },
+    {
+      "tool": "deployment_status",
+      "method": "GET",
+      "endpoint": "/api/deploy/status",
+      "status": "ok"
+    },
+    {
+      "tool": "stop_deployment",
+      "method": "DELETE",
+      "endpoint": "/api/deploy/status",
+      "status": "ok"
+    },
+    {
+      "tool": "vision_train",
+      "method": "POST",
+      "endpoint": "/api/vision/train",
+      "status": "ok"
+    },
+    {
+      "tool": "list_vision_datasets",
+      "method": "GET",
+      "endpoint": "/api/vision/dataset/list",
+      "status": "ok"
+    },
+    {
+      "tool": "list_vision_models",
+      "method": "GET",
+      "endpoint": "/api/vision/models",
+      "status": "ok"
+    },
+    {
+      "tool": "vision_export",
+      "method": "POST",
+      "endpoint": "/api/vision/export",
+      "status": "ok"
+    },
+    {
+      "tool": "list_devices",
+      "method": "GET",
+      "endpoint": "/api/mobile/register",
+      "status": "ok"
+    },
+    {
+      "tool": "active_tasks",
+      "method": "GET",
+      "endpoint": "/api/tasks/active",
+      "status": "ok"
+    },
+    {
+      "tool": "navigate",
+      "method": "FRONTEND",
+      "endpoint": "",
+      "status": "client-side"
+    }
+  ],
+  "controls": {
+    "approval_gate_present": false,
+    "actions_execute_immediately": true,
+    "action_parser": "regex",
+    "tool_result_fed_back_to_model_as_data_marker": false,
+    "confidence_from_math_random": true,
+    "recommendation_verified_against_scores": false,
+    "fixed_sleep_before_status_poll_ms": 2000
+  }
+}

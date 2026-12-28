@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive/hive.dart';
@@ -30,6 +31,31 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   void dispose() {
     _urlController.dispose();
     super.dispose();
+  }
+
+  /// The server's offer of a newer app build (stored at registration). Mobile apps cannot install
+  /// themselves; the banner says what is available.
+  Widget _updateBanner() {
+    try {
+      final raw = Hive.box('settings').get('update') as String?;
+      if (raw == null) return const SizedBox.shrink();
+      final u = jsonDecode(raw) as Map<String, dynamic>;
+      return Container(
+        margin: const EdgeInsets.only(bottom: 12),
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: Colors.green.withAlpha(25),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: Colors.green.withAlpha(80)),
+        ),
+        child: Text(
+          'Nexus ${u['version']} is available. Newer models such as Gemma 4 need it; ask your administrator for the new build.',
+          style: const TextStyle(fontSize: 12),
+        ),
+      );
+    } catch (_) {
+      return const SizedBox.shrink();
+    }
   }
 
   Future<void> _detectHardware() async {
@@ -171,6 +197,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          _updateBanner(),
           // Server Connection Card
           Card(
             child: Padding(

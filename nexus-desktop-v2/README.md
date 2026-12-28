@@ -3,7 +3,7 @@
 **Nexus for Desktop — Electron app with local llama-server inference. Windows · Linux · macOS.**
 
 [![Electron](https://img.shields.io/badge/Electron-33-47848F?logo=electron&logoColor=white)](https://www.electronjs.org/)
-[![Node.js](https://img.shields.io/badge/Node-18+-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/Node-22+-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Platforms](https://img.shields.io/badge/platforms-Win_·_Linux_·_macOS-blue)]()
 
 ---
@@ -22,12 +22,13 @@
 
 ```bash
 npm install
-npm start                 # launch the dev app
+npm run update-llama-cpp -- b11972   # fetch llama-server (SHA-256 verified)
+npm start                            # launch the dev app
 ```
 
-**Requires:** Node.js 18+. That's it — `llama-server` binaries for all three OSes ship inside `bin/`.
+**Requires:** Node.js 22+. The `llama-server` binaries are not stored in git; the command above downloads them into `bin/`.
 
-On first launch, point it at your Nexus web server (e.g. `http://localhost:7777`) and log in (`admin` / `qpiai-nexus` by default). Downloaded models live in `~/.config/QpiAI-Nexus/models/`.
+On first launch, point it at your Nexus web server (e.g. `http://localhost:7777`) and log in with your server account (see the server's `ADMIN_PASSWORD` / first-run log). Downloaded models live in `~/.config/QpiAI-Nexus/models/`.
 
 ---
 
@@ -116,7 +117,7 @@ Exposed through `window.nexus` in the preload:
 | `POST /api/auth/login` | Email/password → JWT |
 | `POST /api/mobile/register` | Register this desktop, get device ID |
 | `GET  /api/chat/models` | List server GGUF models |
-| `GET  /api/quantization/download?file=…` | Download a model file (public, no auth) |
+| `GET  /api/quantization/download?file=…` | Download a model file (login or device token required) |
 | `GET  /api/mobile/ws?deviceId=…` (SSE) | Subscribe to deploy events |
 | `POST /api/mobile/ws` | Push device metrics (every 15 s) |
 
@@ -139,11 +140,25 @@ Readiness is checked via `GET /health` (60 s timeout). Chat goes to `POST /v1/ch
 
 ## 🧪 Troubleshooting
 
-- **"llama-server failed to start"** — check the Logs page. Most common cause: the pre-bundled binary for your OS/arch is missing from `bin/`. Confirm `bin/<platform>-<arch>/llama-server` exists.
+- **"llama-server failed to start"** — check the Logs page. Most common cause: the binary for your OS/arch is missing from `bin/` (run `npm run update-llama-cpp -- b11972`). Confirm `bin/<platform>-<arch>/llama-server` exists.
 - **Model download stalls** — `/api/quantization/download` streams from HuggingFace via the server; check the server's `HF_TOKEN` if the model is gated.
 - **App won't quit on macOS** — use the menu bar (`Cmd+Q`); on Windows/Linux use the tray → Quit.
-- **GPU layers unused** — `--n-gpu-layers 99` only takes effect if your `llama-server` build was compiled with CUDA / Metal / Vulkan. The bundled binaries are CPU-only by default; swap in your own build if you need GPU acceleration.
+- **GPU layers unused** — `--n-gpu-layers 99` only takes effect if your `llama-server` build was compiled with CUDA / Metal / Vulkan. The fetched Windows/Linux builds use Vulkan and macOS arm64 uses Metal.
 
 ---
 
 Part of [QpiAI Nexus](../README.md). Licensed under [Apache 2.0](../LICENSE).
+
+## Runtime & device safety
+
+* **llama.cpp runtime:** `bin/<platform>/` holds an official ggml-org build (currently b11972). Windows/Linux use the
+  Vulkan build (NVIDIA/AMD/Intel GPUs, falls back to CPU), macOS arm64 uses Metal. Each folder has a `runtime.json`
+  (build, commit, backends, supported model architectures) that the app reports to the server.
+  Update with: `npm run update-llama-cpp -- b<build>` (downloads, verifies SHA-256, extracts, writes the manifest).
+* **Never breaks the device:** before loading, the app reads the GGUF header and refuses models whose architecture
+  this runtime can't load, or that don't fit `min(70% of RAM, 85% of available RAM)` plus usable GPU memory (only
+  GPUs llama.cpp itself lists). It shrinks the context first, lets llama.cpp `--fit` place GPU layers with a VRAM
+  margin, checks disk (1.25×) before downloads, and unloads the model if system memory gets critical.
+* **Measured profile:** on connect the app reports RAM, available RAM, disk, usable GPUs and its runtime, so the
+  server recommends from real numbers ("Use a connected device" on the home page).
+* Tests: `npm test`.

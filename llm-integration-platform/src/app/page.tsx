@@ -1,11 +1,14 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NexusSelect } from '@/components/ui/nexus-select';
+import { Textarea } from '@/components/ui/textarea';
+import { TASK_TYPE_OPTIONS, TASK_PRIORITY_OPTIONS, TASK_CONTEXT_OPTIONS } from '@/lib/task-profile';
+import type { TaskType, TaskPriority, TaskContext, TaskProfile } from '@/lib/types';
 import { Header } from '@/components/header';
 import Image from 'next/image';
 import { ArrowRight, Cpu, HardDrive, MonitorSmartphone, Zap, Brain, Layers, Sparkles } from 'lucide-react';
@@ -17,6 +20,33 @@ export default function HomePage() {
   const [gpuInfo, setGpuInfo] = useState('');
   const [storageGB, setStorageGB] = useState('');
   const [deviceType, setDeviceType] = useState<string>('laptop');
+  // Optional task profile — helps pick instruct vs thinking vs tool-calling models
+  const [taskTypes, setTaskTypes] = useState<TaskType[]>([]);
+  const [priority, setPriority] = useState<TaskPriority | ''>('');
+  const [taskContext, setTaskContext] = useState<TaskContext | ''>('');
+  const [taskNotes, setTaskNotes] = useState('');
+  // Connected devices that reported measured hardware (Phase 2) — pick one instead of typing specs.
+  const [connected, setConnected] = useState<{ id: string; name: string; status?: string; profile?: { ramTotalGB: number; diskTotalGB?: number; formFactor: string; gpus: { name: string; vramGB?: number }[]; cpuModel?: string; os: string; runtime?: { build?: string } } }[]>([]);
+  const [deviceId, setDeviceId] = useState('');
+  useEffect(() => {
+    fetch('/api/mobile/register').then(r => (r.ok ? r.json() : { devices: [] })).then(d => {
+      setConnected((d.devices ?? []).filter((x: { profile?: unknown }) => x.profile));
+    }).catch(() => {});
+  }, []);
+  const pickDevice = (id: string) => {
+    setDeviceId(id);
+    const d = connected.find(x => x.id === id);
+    if (!d?.profile) return;
+    const gpu = [...d.profile.gpus].sort((a, b) => (b.vramGB ?? 0) - (a.vramGB ?? 0))[0];
+    setDeviceName(d.name);
+    setRamGB(String(d.profile.ramTotalGB));
+    if (d.profile.diskTotalGB) setStorageGB(String(Math.round(d.profile.diskTotalGB)));
+    setGpuInfo(gpu ? `${gpu.name}${gpu.vramGB ? ` ${gpu.vramGB}GB` : ''}` : d.profile.os === 'macos' ? (d.profile.cpuModel ?? 'Apple Silicon') : '');
+    setDeviceType(['mobile', 'laptop', 'desktop', 'edge'].includes(d.profile.formFactor) ? d.profile.formFactor : 'desktop');
+  };
+
+  const toggleTaskType = (t: TaskType) =>
+    setTaskTypes(prev => (prev.includes(t) ? prev.filter(x => x !== t) : [...prev, t]));
   const [submitting, setSubmitting] = useState(false);
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -25,6 +55,7 @@ export default function HomePage() {
     setSubmitting(true);
 
     const device = {
+      ...(deviceId ? { deviceId } : {}),
       deviceName,
       ramGB: parseFloat(ramGB),
       gpuInfo,
@@ -33,6 +64,14 @@ export default function HomePage() {
     };
 
     sessionStorage.setItem('nexus-device', JSON.stringify(device));
+    const task: TaskProfile = {
+      ...(taskTypes.length ? { types: taskTypes } : {}),
+      ...(priority ? { priority } : {}),
+      ...(taskContext ? { context: taskContext } : {}),
+      ...(taskNotes.trim() ? { notes: taskNotes.trim().slice(0, 500) } : {}),
+    };
+    if (Object.keys(task).length) sessionStorage.setItem('nexus-task', JSON.stringify(task));
+    else sessionStorage.removeItem('nexus-task');
     sessionStorage.setItem('nexus-auto-start', '1');
     router.push('/agents');
   };
@@ -88,6 +127,27 @@ export default function HomePage() {
             <div className="h-px w-full nexus-gradient" />
             <CardContent className="p-5 md:p-8">
               <form onSubmit={handleSubmit} className="space-y-4 md:space-y-5">
+                {connected.length > 0 && (
+                  <div className="rounded-xl border border-primary/20 bg-primary/5 p-3">
+                    <label className="text-[10px] font-semibold text-muted-foreground mb-2 block uppercase tracking-wider">
+                      Use a connected device
+                      <span className="text-muted-foreground/50 normal-case tracking-normal ml-1 font-normal">measured RAM, GPU, disk and runtime</span>
+                    </label>
+                    <select
+                      className="h-10 w-full rounded-lg border border-white/[0.08] bg-[var(--input-bg)] px-2 text-sm"
+                      value={deviceId}
+                      onChange={(e) => (e.target.value ? pickDevice(e.target.value) : setDeviceId(''))}
+                    >
+                      <option value="">— type the specs below instead —</option>
+                      {connected.map(d => (
+                        <option key={d.id} value={d.id}>
+                          {d.name} · {d.profile!.ramTotalGB} GB RAM{d.profile!.gpus[0] ? ` · ${d.profile!.gpus[0].name}` : ''}{d.profile!.runtime?.build ? ` · llama.cpp ${d.profile!.runtime.build}` : ''}{d.status === 'online' ? '' : ' (offline)'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
                 <div>
                   <label className="text-[10px] font-semibold text-muted-foreground mb-2 block uppercase tracking-wider">
                     <MonitorSmartphone className="h-3 w-3 inline mr-1.5 -mt-0.5" />
@@ -140,7 +200,7 @@ export default function HomePage() {
                   </label>
                   <Input
                     className="h-10 md:h-11 text-sm"
-                    placeholder="e.g. NVIDIA RTX 4090, Apple M3 GPU"
+                    placeholder="e.g. NVIDIA RTX 4060 8GB, Apple M3 Pro"
                     value={gpuInfo}
                     onChange={(e) => setGpuInfo(e.target.value)}
                   />
@@ -159,6 +219,81 @@ export default function HomePage() {
                       { value: 'edge', label: 'Edge Device', description: 'IoT or embedded system' },
                       { value: 'server', label: 'Server', description: 'Cloud or rack server' },
                     ]}
+                  />
+                </div>
+
+                <div className="rounded-xl border border-white/[0.06] p-3 md:p-4 space-y-3">
+                  <label className="text-[10px] font-semibold text-muted-foreground block uppercase tracking-wider">
+                    <Brain className="h-3 w-3 inline mr-1.5 -mt-0.5" />
+                    What will you use it for?
+                    <span className="text-muted-foreground/50 normal-case tracking-normal ml-1 font-normal">optional — improves the pick</span>
+                  </label>
+                  <div className="flex flex-wrap gap-1.5" role="group" aria-label="Tasks">
+                    {TASK_TYPE_OPTIONS.map(opt => {
+                      const on = taskTypes.includes(opt.id);
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          title={opt.hint}
+                          aria-pressed={on}
+                          onClick={() => toggleTaskType(opt.id)}
+                          className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                            on ? 'border-primary/60 bg-primary/15 text-foreground' : 'border-white/[0.08] text-muted-foreground hover:bg-accent/40'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <span className="text-[10px] text-muted-foreground block mb-1">Priority</span>
+                      <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Priority">
+                        {TASK_PRIORITY_OPTIONS.map(opt => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={priority === opt.id}
+                            onClick={() => setPriority(prev => (prev === opt.id ? '' : opt.id))}
+                            className={`rounded-lg border px-2 py-1 text-[11px] transition-colors ${
+                              priority === opt.id ? 'border-primary/60 bg-primary/15 text-foreground' : 'border-white/[0.08] text-muted-foreground hover:bg-accent/40'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-muted-foreground block mb-1">Context needed</span>
+                      <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Context needed">
+                        {TASK_CONTEXT_OPTIONS.map(opt => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={taskContext === opt.id}
+                            onClick={() => setTaskContext(prev => (prev === opt.id ? '' : opt.id))}
+                            className={`rounded-lg border px-2 py-1 text-[11px] transition-colors ${
+                              taskContext === opt.id ? 'border-primary/60 bg-primary/15 text-foreground' : 'border-white/[0.08] text-muted-foreground hover:bg-accent/40'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                  <Textarea
+                    rows={2}
+                    maxLength={500}
+                    placeholder='Notes, e.g. "terminal coding agent with MCP tools, must work offline"'
+                    value={taskNotes}
+                    onChange={(e) => setTaskNotes(e.target.value)}
+                    className="text-sm"
                   />
                 </div>
 

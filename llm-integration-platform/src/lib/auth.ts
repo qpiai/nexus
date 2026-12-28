@@ -1,6 +1,24 @@
 import type { NextRequest } from 'next/server';
 
-const AUTH_SECRET = process.env.AUTH_SECRET || 'a3f8c1d4e7b2094f56a1c8d3e9b7024f61d8a3c5e2f7094b16a8c3d5e9f2047b';
+// No fallback secret: a hardcoded default would let anyone who reads the source forge admin tokens.
+// Generate one with:  openssl rand -hex 32   and set AUTH_SECRET in .env.local / .env.
+const MIN_SECRET_LENGTH = 32;
+let warned = false;
+
+function getAuthSecret(): string {
+  const secret = (process.env.AUTH_SECRET || '').trim();
+  if (secret.length < MIN_SECRET_LENGTH) {
+    if (!warned) {
+      warned = true;
+      console.error(
+        `[auth] AUTH_SECRET is missing or shorter than ${MIN_SECRET_LENGTH} chars — refusing to sign or verify tokens. ` +
+        'Generate one with: openssl rand -hex 32'
+      );
+    }
+    throw new Error('AUTH_SECRET is not configured');
+  }
+  return secret;
+}
 const COOKIE_NAME = 'nexus_auth';
 const TOKEN_MAX_AGE = 7 * 24 * 60 * 60; // 7 days in seconds
 
@@ -21,7 +39,7 @@ const encoder = new TextEncoder();
 async function hmacSign(data: string): Promise<string> {
   const key = await crypto.subtle.importKey(
     'raw',
-    encoder.encode(AUTH_SECRET),
+    encoder.encode(getAuthSecret()),
     { name: 'HMAC', hash: 'SHA-256' },
     false,
     ['sign']
@@ -35,7 +53,10 @@ async function hmacSign(data: string): Promise<string> {
 
 async function hmacVerify(data: string, signature: string): Promise<boolean> {
   const expected = await hmacSign(data);
-  return signature === expected;
+  if (signature.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < expected.length; i++) diff |= signature.charCodeAt(i) ^ expected.charCodeAt(i);
+  return diff === 0;
 }
 
 export async function createToken(user: { id: string; email: string; name: string; role: 'admin' | 'user' }): Promise<string> {
@@ -126,5 +147,12 @@ export async function getUserFromRequest(req: NextRequest): Promise<TokenUser | 
   }
 
   if (!token) return null;
-  return verifyToken(token);
+  const user = await verifyToken(token);
+  // Revoked devices: their (stateless) tokens stay cryptographically valid, so check the deny-list.
+  // The hook is installed by src/instrumentation.ts at server start (this file also runs on the edge).
+  if (user?.type === 'device' && user.deviceId) {
+    const isRevoked = (globalThis as Record<string, unknown>).__nexus_is_device_revoked as ((id: string) => boolean) | undefined;
+    if (isRevoked?.(user.deviceId)) return null;
+  }
+  return user;
 }

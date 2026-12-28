@@ -1,9 +1,24 @@
 import 'dart:convert';
+import 'dart:io' show Platform;
 import 'package:http/http.dart' as http;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 import '../models/device_info.dart';
 
+/// Keep in step with pubspec.yaml `version`; the server compares it to the newest published build.
+const String kAppVersion = '1.0.0';
+
 class NexusApiService {
+  /// Mirrors the session into the settings box so other services (model list) can authenticate and
+  /// ask the server for recommendations scored for this device.
+  void _remember() {
+    try {
+      final box = Hive.box('settings');
+      box.put('authToken', _authToken);
+      box.put('deviceId', _deviceId);
+    } catch (_) {}
+  }
+
   String? _authToken;
   String? _deviceId;
 
@@ -24,6 +39,7 @@ class NexusApiService {
   /// Set auth token directly (from QR pairing token or saved device token).
   void setAuthToken(String? token) {
     _authToken = token;
+    _remember();
   }
 
   /// Login to the Nexus server. Returns true on success.
@@ -71,12 +87,24 @@ class NexusApiService {
           'ramGB': deviceInfo.ramGB.round(),
           'storageGB': deviceInfo.storageGB.round(),
         },
+        // Lets the server score models for this device and offer app updates.
+        'profile': {
+          'os': Platform.isIOS ? 'ios' : Platform.isAndroid ? 'android' : 'other',
+          'formFactor': 'mobile',
+          'cpuModel': deviceInfo.cpuModel,
+          'cpuCores': deviceInfo.cpuCores,
+          'ramTotalGB': deviceInfo.ramGB,
+          'gpus': [],
+          'appVersion': kAppVersion,
+        },
       }),
     );
 
     if (response.statusCode == 200) {
       final data = jsonDecode(response.body);
       _deviceId = data['id'] as String?;
+      _remember();
+      try { Hive.box('settings').put('update', data['update'] == null ? null : jsonEncode(data['update'])); } catch (_) {}
       // Store device token from registration response
       final deviceToken = data['token'] as String?;
       if (deviceToken != null) {

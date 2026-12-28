@@ -40,7 +40,7 @@ flutter build ios --release           # iOS (requires Xcode)
 
 **Requires:** Flutter SDK 3.16+, Dart 3.2+. For iOS builds you also need macOS + Xcode.
 
-On first launch, point at your Nexus server (default `http://localhost:7777`) and log in — default credentials are `admin` / `qpiai-nexus`.
+On first launch, point at your Nexus server (default `http://localhost:7777`) and log in with your server account. (Note: the app's built-in login still sends a fixed legacy password and will not work against a hardened server — use QR pairing from the web dashboard instead.)
 
 ---
 

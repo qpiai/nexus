@@ -1,5 +1,6 @@
 'use client';
 
+import { Markdown } from '@/components/markdown';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -367,7 +368,7 @@ export function VisionAgentPanel({ onSwitchTab }: VisionAgentPanelProps) {
                       <span className="text-[9px] text-muted-foreground/50">iter {msg.iteration}</span>
                       {msg.confidence && <Badge variant="outline" className="text-[9px]">{Math.round(msg.confidence * 100)}%</Badge>}
                     </div>
-                    <p className="text-sm text-muted-foreground leading-relaxed whitespace-pre-wrap">{msg.content}</p>
+                    <Markdown className="text-muted-foreground">{msg.content}</Markdown>
                   </div>
                 </div>
               );

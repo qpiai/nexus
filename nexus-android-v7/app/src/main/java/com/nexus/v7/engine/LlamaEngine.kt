@@ -20,7 +20,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 class LlamaEngine private constructor(
-    private val nativeLibDir: String
+    private val nativeLibDir: String,
+    private val libName: String = "nexus_llama"
 ) {
     companion object {
         private const val TAG = "LlamaEngine"
@@ -34,9 +35,13 @@ class LlamaEngine private constructor(
                 instance ?: run {
                     val libDir = context.applicationInfo.nativeLibraryDir
                     require(libDir.isNotBlank()) { "Invalid native library path" }
-                    LlamaEngine(libDir).also { instance = it }
+                    val fast = CpuVariant.resolve(context) == "fast"
+                    LlamaEngine(libDir, if (fast) "nexus_llama_i8mm" else "nexus_llama").also { instance = it }
                 }
             }
+
+        /** Model currently in memory, without starting the engine. */
+        fun loadedPath(): String? = instance?.loadedModelPath
 
         fun resetIfError() {
             synchronized(this) {
@@ -57,6 +62,25 @@ class LlamaEngine private constructor(
     private external fun nativeGenerateNextToken(): String?
     private external fun nativeUnload()
     private external fun nativeShutdown()
+    private external fun nativeSetTemperature(temp: Float)
+    private external fun nativeResetConversation()
+    private external fun nativeLoadHistory(roles: Array<String>, contents: Array<String>): Int
+    private external fun nativeLoadProjector(path: String): Int
+    private external fun nativeHasVision(): Boolean
+    private external fun nativeSendUserPromptWithImage(prompt: String, image: ByteArray, predictLen: Int): Int
+    private external fun nativeGetStats(): LongArray
+    private external fun nativeSetThinking(on: Boolean)
+    private external fun nativeSetOptions(threads: Int, ctx: Int, batch: Int, ubatch: Int, flash: Int, kvType: Int, mmap: Boolean, threadsBatch: Int)
+    private external fun nativeGetInfo(): String
+    /** Which CPU kernels this engine loaded: "base" or "fast" (see CpuVariant). */
+    val cpuVariant: String get() = if (libName.endsWith("i8mm")) "fast" else "base"
+
+    /** Exact numbers for the last answer, measured inside llama.cpp's loop. */
+    data class GenStats(val promptTokens: Long, val promptMs: Long, val genTokens: Long, val genMs: Long, val contextUsed: Long) {
+        /** Writing speed: answer tokens per second (reading the question is not counted). */
+        val tokensPerSec: Double get() = if (genMs > 0) genTokens * 1000.0 / genMs else 0.0
+        val promptTokensPerSec: Double get() = if (promptMs > 0) promptTokens * 1000.0 / promptMs else 0.0
+    }
 
     sealed class State {
         object Uninitialized : State()
@@ -73,6 +97,11 @@ class LlamaEngine private constructor(
 
     @Volatile
     private var cancelGeneration = false
+
+    /** Path of the model currently in memory (null when none). */
+    @Volatile
+    var loadedModelPath: String? = null
+        private set
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val llamaDispatcher = Dispatchers.IO.limitedParallelism(1)
@@ -95,7 +124,7 @@ class LlamaEngine private constructor(
                 _state.value = State.Initializing
                 notifyListener()
                 Log.i(TAG, "Loading native library...")
-                System.loadLibrary("nexus_llama")
+                System.loadLibrary(libName)
                 nativeInit(nativeLibDir)
                 _state.value = State.Initialized
                 notifyListener()
@@ -125,6 +154,7 @@ class LlamaEngine private constructor(
             val prepResult = nativePrepare()
             if (prepResult != 0) throw RuntimeException("Prepare failed (code $prepResult)")
             Log.i(TAG, "Model loaded and ready.")
+            loadedModelPath = pathToModel
             cancelGeneration = false
             _state.value = State.ModelReady
             notifyListener()
@@ -152,9 +182,65 @@ class LlamaEngine private constructor(
         Log.i(TAG, "System prompt processed.")
     }
 
+    /** Load the vision add-on (mmproj) for the current model. Returns true when pictures can be used. */
+    suspend fun loadProjector(path: String): Boolean = withContext(llamaDispatcher) {
+        if (_state.value !is State.ModelReady) return@withContext false
+        val f = File(path)
+        if (!f.exists()) return@withContext false
+        val rc = nativeLoadProjector(path)
+        if (rc != 0) Log.w(TAG, "Vision add-on failed to load (code $rc)")
+        rc == 0
+    }
+
+    val hasVision: Boolean get() = try { _state.value is State.ModelReady && nativeHasVision() } catch (_: Throwable) { false }
+
+    /** Forget the conversation (keeps the model loaded). */
+    suspend fun resetConversation() = withContext(llamaDispatcher) {
+        if (_state.value is State.ModelReady) nativeResetConversation()
+    }
+
+    /** Put a saved conversation back into the model's memory so it remembers earlier turns. */
+    suspend fun loadHistory(turns: List<Pair<String, String>>): Boolean = withContext(llamaDispatcher) {
+        if (_state.value !is State.ModelReady) return@withContext false
+        val clean = turns.filter { it.second.isNotBlank() && (it.first == "user" || it.first == "assistant") }
+        if (clean.isEmpty()) { nativeResetConversation(); return@withContext true }
+        nativeLoadHistory(clean.map { it.first }.toTypedArray(), clean.map { it.second }.toTypedArray()) == 0
+    }
+
+    /** 0 = deterministic (used by evals); the app default is 0.3. */
+    suspend fun setTemperature(temp: Float) = withContext(llamaDispatcher) {
+        if (_state.value is State.ModelReady) nativeSetTemperature(temp)
+    }
+
+    fun lastStats(): GenStats = try {
+        val a = nativeGetStats(); GenStats(a[0], a[1], a[2], a[3], a[4])
+    } catch (t: Throwable) { Log.w(TAG, "stats unavailable: ${t.message}"); GenStats(0, 0, 0, 0, 0) }
+
+    /** Engine settings (applied the next time a model is loaded). Defaults are what the app always used. */
+    data class Options(val threads: Int = 0, val ctx: Int = 8192, val batch: Int = 512, val ubatch: Int = 512,
+                       /** -1 automatic, 0 off, 1 on */ val flash: Int = -1,
+                       /** "f16", "q8_0" or "q4_0" */ val kv: String = "f16", val mmap: Boolean = true,
+                       /** threads for prompt processing; 0 = same as threads */ val threadsBatch: Int = 0) {
+        fun kvType() = when (kv) { "q8_0" -> 8; "q4_0" -> 2; else -> 1 }
+    }
+    @Volatile var appliedOptions: Options = Options()
+        private set
+    fun setOptions(o: Options) { try { nativeSetOptions(o.threads, o.ctx, o.batch, o.ubatch, o.flash, o.kvType(), o.mmap, o.threadsBatch); appliedOptions = o } catch (t: Throwable) { Log.w(TAG, "options unavailable: ${t.message}") } }
+    fun info(): String = try { nativeGetInfo() + " cpu=" + cpuVariant } catch (_: Throwable) { "" }
+
+    /** Unload and load again (needed for new options to take effect). */
+    suspend fun reload(path: String) {
+        if (_state.value is State.ModelReady || _state.value is State.Error) unload()
+        loadModel(path)
+    }
+
+    /** Let reasoning models think before answering (off by default: they answer directly, like the server). */
+    fun setThinking(on: Boolean) { try { nativeSetThinking(on) } catch (_: Throwable) {} }
+
     fun chat(
         userMessage: String,
-        maxTokens: Int = DEFAULT_PREDICT_LENGTH
+        maxTokens: Int = DEFAULT_PREDICT_LENGTH,
+        image: ByteArray? = null
     ): Flow<String> = flow {
         require(userMessage.isNotEmpty()) { "User message cannot be empty" }
         check(_state.value is State.ModelReady) {
@@ -164,7 +250,8 @@ class LlamaEngine private constructor(
             cancelGeneration = false
             _state.value = State.Generating
             notifyListener()
-            val promptResult = nativeSendUserPrompt(userMessage, maxTokens)
+            val promptResult = if (image != null && nativeHasVision()) nativeSendUserPromptWithImage(userMessage, image, maxTokens)
+                               else nativeSendUserPrompt(userMessage, maxTokens)
             if (promptResult != 0) {
                 Log.e(TAG, "Failed to process user prompt: $promptResult")
                 _state.value = State.ModelReady
@@ -195,6 +282,25 @@ class LlamaEngine private constructor(
 
     fun cancelChat() { cancelGeneration = true }
 
+    /** Wait until the native library is ready (or a model is loaded). */
+    suspend fun awaitReady(timeoutMs: Long = 30_000): Boolean {
+        val t0 = System.currentTimeMillis()
+        while (System.currentTimeMillis() - t0 < timeoutMs) {
+            val st = _state.value
+            if (st is State.Initialized || st is State.ModelReady) return true
+            if (st is State.Error) return false
+            kotlinx.coroutines.delay(100)
+        }
+        return false
+    }
+
+    /** Make sure exactly this model is in memory (unloading another one first). */
+    suspend fun ensureLoaded(path: String) {
+        if (loadedModelPath == path && _state.value is State.ModelReady) return
+        if (_state.value is State.ModelReady || _state.value is State.Error) unload()
+        loadModel(path)
+    }
+
     fun unload() {
         cancelGeneration = true
         runBlocking(llamaDispatcher) {
@@ -202,6 +308,7 @@ class LlamaEngine private constructor(
                 is State.ModelReady -> {
                     Log.i(TAG, "Unloading model...")
                     nativeUnload()
+                    loadedModelPath = null
                     _state.value = State.Initialized
                     notifyListener()
                     Log.i(TAG, "Model unloaded.")

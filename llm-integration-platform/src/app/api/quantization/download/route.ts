@@ -3,6 +3,9 @@ import path from 'path';
 import fs from 'fs';
 import { spawn } from 'child_process';
 import { getUserFromRequest } from '@/lib/auth';
+import { Readable } from 'stream';
+import { projectorFor } from '@/lib/projectors';
+import { parseRange } from '@/lib/http-range';
 
 export const dynamic = 'force-dynamic';
 
@@ -21,8 +24,8 @@ export async function GET(req: NextRequest) {
   const rootOutputDir = path.resolve(process.cwd(), 'output');
 
   // Check user-specific dir first, then fall back to root output dir.
-  // This endpoint is public (in middleware PUBLIC_PATHS), so all users
-  // including unauthenticated and device-token users can download shared models.
+  // This endpoint requires login (device tokens allowed); users
+  // and device-token holders can download shared models.
   let outputDir = rootOutputDir;
   let filePath = '';
 
@@ -85,21 +88,39 @@ export async function GET(req: NextRequest) {
     });
   }
 
-  // Regular file (GGUF output)
-  const stream = fs.createReadStream(filePath);
-  const webStream = new ReadableStream({
-    start(controller) {
-      stream.on('data', (chunk) => controller.enqueue(chunk));
-      stream.on('end', () => controller.close());
-      stream.on('error', (err) => controller.error(err));
-    },
-  });
-
-  return new Response(webStream, {
+  // Regular file (GGUF output). ?projector=1 serves the model's vision add-on instead.
+  if (req.nextUrl.searchParams.get('projector') === '1') {
+    const proj = projectorFor(filePath);
+    if (!proj) return NextResponse.json({ error: 'This model has no vision add-on on the server' }, { status: 404 });
+    filePath = proj;
+  }
+  const st = fs.statSync(filePath);
+  // ETag changes when the file changes, so a phone resuming a download never stitches two different files.
+  const etag = `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
+  const base = {
+    'Content-Type': 'application/octet-stream',
+    'Content-Disposition': `attachment; filename="${path.basename(filePath)}"`,
+    'Accept-Ranges': 'bytes',
+    ETag: etag,
+    'Cache-Control': 'no-cache',
+  };
+  // Resumable downloads: phones continue where they stopped after the screen locks or the app is closed.
+  const ifRange = req.headers.get('if-range');
+  const range = (!ifRange || ifRange === etag) ? parseRange(req.headers.get('range'), st.size) : null;
+  if (req.headers.get('range') && !range && (!ifRange || ifRange === etag)) {
+    return new Response(null, { status: 416, headers: { ...base, 'Content-Range': `bytes */${st.size}` } });
+  }
+  const startByte = range?.start ?? 0;
+  const endByte = range?.end ?? st.size - 1;
+  const nodeStream = fs.createReadStream(filePath, { start: startByte, end: endByte, highWaterMark: 1 << 20 });
+  req.signal.addEventListener('abort', () => nodeStream.destroy(), { once: true });
+  const body = Readable.toWeb(nodeStream) as unknown as ReadableStream;
+  return new Response(body, {
+    status: range ? 206 : 200,
     headers: {
-      'Content-Type': 'application/octet-stream',
-      'Content-Disposition': `attachment; filename="${safeName}"`,
-      'Content-Length': String(stat.size),
+      ...base,
+      'Content-Length': String(endByte - startByte + 1),
+      ...(range ? { 'Content-Range': `bytes ${startByte}-${endByte}/${st.size}` } : {}),
     },
   });
 }

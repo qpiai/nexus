@@ -14,11 +14,18 @@ contextBridge.exposeInMainWorld('nexus', {
   registerDevice: (url, token) => ipcRenderer.invoke('register-device', url, token),
   disconnectServer: () => ipcRenderer.invoke('disconnect-server'),
   fetchModels: () => ipcRenderer.invoke('fetch-models'),
+  chatList: (model) => ipcRenderer.invoke('chat-list', model),
+  chatGet: (id) => ipcRenderer.invoke('chat-get', id),
+  chatSave: (chat) => ipcRenderer.invoke('chat-save', chat),
+  chatDelete: (id) => ipcRenderer.invoke('chat-delete', id),
   getAuthToken: () => ipcRenderer.invoke('get-auth-token'),
 
   // Model management
   getModelsDir: () => ipcRenderer.invoke('get-models-dir'),
-  downloadModel: (filename) => ipcRenderer.invoke('download-model', filename),
+  downloadModel: (filename, opts) => ipcRenderer.invoke('download-model', filename, opts || {}),
+  pauseDownload: (filename) => ipcRenderer.invoke('pause-download', filename),
+  cancelDownload: (filename) => ipcRenderer.invoke('cancel-download', filename),
+  listPartial: () => ipcRenderer.invoke('list-partial'),
   listDownloaded: () => ipcRenderer.invoke('list-downloaded'),
   deleteModel: (filename) => ipcRenderer.invoke('delete-model', filename),
   onDownloadProgress: (callback) => {
@@ -56,6 +63,14 @@ contextBridge.exposeInMainWorld('nexus', {
   reportInference: (data) => ipcRenderer.invoke('report-inference', data),
 
   // Server push events (SSE)
+  getApiShare: () => ipcRenderer.invoke('api-share-get'),
+  setApiShare: (on) => ipcRenderer.invoke('api-share-set', on),
+  onApiShareState: (cb) => { ipcRenderer.on('api-share-state', (_, s) => cb(s)); },
+  getAppVersion: () => ipcRenderer.invoke('app-version'),
+  getUpdateState: () => ipcRenderer.invoke('update-state'),
+  installUpdate: () => ipcRenderer.invoke('update-install'),
+  checkForUpdate: () => ipcRenderer.invoke('update-check'),
+  onUpdateState: (callback) => { ipcRenderer.on('update-state', (_, s) => callback(s)); },
   onDeployEvent: (callback) => {
     ipcRenderer.on('deploy-event', (_, data) => callback(data));
   },

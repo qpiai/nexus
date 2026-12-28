@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { DevicesTabs } from '@/components/section-tabs';
 import Link from 'next/link';
 import { Header } from '@/components/header';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -78,10 +79,10 @@ interface ClientDownload {
   color: string;
 }
 
-const CLIENTS: ClientDownload[] = [
-  { id: 'android-v7', platform: 'android', label: 'Android v7', description: 'Agent + VLM + Vision + QR login', filename: 'nexus-v7.apk', url: '/nexus-v7.apk', version: '7.0.0', sizeMB: 26, icon: <Smartphone className="h-5 w-5" />, color: 'text-emerald-400' },
-  { id: 'windows', platform: 'windows', label: 'Windows', description: 'Portable desktop client', filename: 'nexus-desktop-windows.tar.gz', url: '/nexus-desktop-windows.tar.gz', version: '1.2.0', sizeMB: 123, icon: <Monitor className="h-5 w-5" />, color: 'text-blue-400' },
-  { id: 'linux', platform: 'linux', label: 'Linux', description: 'AppImage for all distros', filename: 'nexus-desktop-linux.AppImage', url: '/nexus-desktop-linux.AppImage', version: '1.2.0', sizeMB: 115, icon: <HardDrive className="h-5 w-5" />, color: 'text-orange-400' },
+const ALL_CLIENTS: ClientDownload[] = [
+  { id: 'android-v7', platform: 'android', label: 'Android', description: 'Agent + VLM + Vision + QR login', filename: 'nexus-android.apk', url: '/releases/nexus-android.apk', version: '2.6.0', sizeMB: 25, icon: <Smartphone className="h-5 w-5" />, color: 'text-emerald-400' },
+  { id: 'windows', platform: 'windows', label: 'Windows', description: 'Portable desktop client', filename: 'nexus-desktop-windows.zip', url: '/releases/nexus-desktop-windows.zip', version: '2.2.1', sizeMB: 148, icon: <Monitor className="h-5 w-5" />, color: 'text-blue-400' },
+  { id: 'linux', platform: 'linux', label: 'Linux', description: 'AppImage for all distros', filename: 'nexus-desktop-linux.AppImage', url: '/releases/nexus-desktop-linux.AppImage', version: '2.2.1', sizeMB: 139, icon: <HardDrive className="h-5 w-5" />, color: 'text-orange-400' },
   { id: 'macos-arm64', platform: 'macos', label: 'macOS (Apple Silicon)', description: 'M1-M4 + Metal + MLX', filename: 'nexus-desktop-macos-arm64.zip', url: '/nexus-desktop-macos-arm64.zip', version: '1.1.0', sizeMB: 91, icon: <Apple className="h-5 w-5" />, color: 'text-gray-300' },
   { id: 'macos-x64', platform: 'macos', label: 'macOS (Intel)', description: 'Pre-2020 Intel Macs', filename: 'nexus-desktop-macos-x64.zip', url: '/nexus-desktop-macos-x64.zip', version: '1.1.0', sizeMB: 96, icon: <Apple className="h-5 w-5" />, color: 'text-gray-300' },
   { id: 'ios-llama', platform: 'ios', label: 'iOS (llama.cpp)', description: 'GGUF + Metal GPU', filename: 'nexus-ios-llama.zip', url: '/nexus-ios-llama.zip', version: '1.0.0', sizeMB: 3.6, icon: <Apple className="h-5 w-5" />, color: 'text-violet-400' },
@@ -122,6 +123,16 @@ export default function DeployPage() {
   // Client downloads
   const [detectedPlatform, setDetectedPlatform] = useState('unknown');
   const [showAllClients, setShowAllClients] = useState(false);
+  // Only builds this server really publishes, newest version, real size (read from the release manifest).
+  const [published, setPublished] = useState<Record<string, { version: string; size: number; url: string }>>({});
+  useEffect(() => {
+    fetch('/api/downloads/local').then(r => (r.ok ? r.json() : { entries: [] })).then((d: { entries: { file: string; version: string; size: number; url: string }[] }) => {
+      setPublished(Object.fromEntries((d.entries ?? []).map(e => [e.file, { version: e.version, size: e.size, url: e.url }])));
+    }).catch(() => {});
+  }, []);
+  const CLIENTS: ClientDownload[] = ALL_CLIENTS
+    .filter(c => published[c.filename])
+    .map(c => ({ ...c, version: published[c.filename].version, sizeMB: Math.round(published[c.filename].size / 1e6), url: published[c.filename].url }));
 
 
   useEffect(() => {
@@ -228,6 +239,7 @@ export default function DeployPage() {
   return (
     <>
       <Header title="Deploy" subtitle="Models, clients, and devices" />
+      <DevicesTabs />
       <div className="px-4 py-6 md:px-6 md:py-8 lg:px-8 space-y-6 md:space-y-8 page-container">
         {/* Summary Stats */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 md:gap-4">

@@ -1,22 +1,19 @@
 'use client';
 
 import {
-  createContext, useContext, useState, useRef, useCallback, useEffect,
-  type ReactNode,
+  createContext, useContext, useState, useRef, useCallback, useEffect, useMemo,
+  type ReactNode, type FormEvent, type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
-import { usePathname, useRouter } from 'next/navigation';
+import { useRouter } from 'next/navigation';
 import {
-  Bot, X, Send, Trash2, Loader2, CheckCircle2, XCircle,
-  Zap, Brain, Rocket, Activity, Eye, ArrowRight, List, Square,
-  Sparkles, Database, Cpu, Layers,
+  Bot, X, Send, Trash2, Loader2, CheckCircle2, XCircle, Maximize2, Minimize2,
+  ShieldCheck, ShieldAlert, ChevronDown, ChevronRight, Wrench, Sparkles, Square,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import { cn } from '@/lib/utils';
-import { generateId } from '@/lib/utils';
-import type { AgentChatMessage, AgentActionResult } from '@/lib/types';
+import { cn, generateId } from '@/lib/utils';
+import { Markdown } from '@/components/markdown';
 
-// ---- Context ----
+// ---- Provider (used by layout and toggle) ----
 
 interface AgentChatContextType {
   isOpen: boolean;
@@ -40,26 +37,21 @@ export function AgentChatProvider({ children }: { children: ReactNode }) {
   const [isOpen, setIsOpen] = useState(false);
 
   useEffect(() => {
-    const stored = sessionStorage.getItem('nexus-agent-open');
-    if (stored === 'true') setIsOpen(true);
+    try {
+      if (sessionStorage.getItem('nexus-agent-open') === 'true') setIsOpen(true);
+    } catch { /* storage unavailable */ }
   }, []);
 
-  const togglePanel = useCallback(() => {
-    setIsOpen(prev => {
-      sessionStorage.setItem('nexus-agent-open', String(!prev));
-      return !prev;
-    });
+  const setOpen = useCallback((open: boolean) => {
+    setIsOpen(open);
+    try { sessionStorage.setItem('nexus-agent-open', String(open)); } catch { /* ignore */ }
   }, []);
 
-  const openPanel = useCallback(() => {
-    setIsOpen(true);
-    sessionStorage.setItem('nexus-agent-open', 'true');
-  }, []);
-
-  const closePanel = useCallback(() => {
-    setIsOpen(false);
-    sessionStorage.setItem('nexus-agent-open', 'false');
-  }, []);
+  const togglePanel = useCallback(() => setIsOpen(prev => {
+    const next = !prev;
+    try { sessionStorage.setItem('nexus-agent-open', String(next)); } catch { /* ignore */ }
+    return next;
+  }), []);
 
   useEffect(() => {
     function handleKey(e: KeyboardEvent) {
@@ -72,556 +64,563 @@ export function AgentChatProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('keydown', handleKey);
   }, [togglePanel]);
 
-  return (
-    <AgentChatContext.Provider value={{ isOpen, togglePanel, openPanel, closePanel }}>
-      {children}
-    </AgentChatContext.Provider>
+  const value = useMemo(
+    () => ({ isOpen, togglePanel, openPanel: () => setOpen(true), closePanel: () => setOpen(false) }),
+    [isOpen, togglePanel, setOpen],
   );
+
+  return <AgentChatContext.Provider value={value}>{children}</AgentChatContext.Provider>;
 }
 
-// ---- Quick Actions ----
+// ---- Types ----
 
-const QUICK_ACTIONS: { text: string; icon: ReactNode }[] = [
-  { text: 'What models are available?', icon: <Brain className="h-3 w-3" /> },
-  { text: 'Help me quantize a model', icon: <Zap className="h-3 w-3" /> },
-  { text: 'Check deployment status', icon: <Rocket className="h-3 w-3" /> },
-  { text: 'Show running tasks', icon: <Activity className="h-3 w-3" /> },
+interface TraceEvent {
+  type: string;
+  text?: string;
+  tool?: string;
+  ok?: boolean;
+  error?: string;
+  args?: unknown;
+  approved?: boolean;
+  action?: string;
+  reason?: string;
+}
+
+interface PendingApproval {
+  callId: string;
+  tool: string;
+  args: unknown;
+  risk: string;
+  summary: string;
+  reason: string;
+}
+
+interface UiMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  runId?: string;
+  pending?: PendingApproval | null;
+  events?: TraceEvent[];
+  error?: string;
+  stopped?: boolean;
+}
+
+type Mode = 'ask' | 'auto';
+
+const SUGGESTIONS = [
+  'Which models can I chat with right now?',
+  'What model should I run on an 8 GB laptop with no GPU?',
+  'Is GGUF 7-bit SmolLM2 1.7B OK for a 4 GB phone?',
+  'What jobs are running?',
 ];
 
-const PAGE_SUGGESTIONS: Record<string, { text: string; icon: ReactNode }[]> = {
-  '/pipeline': [
-    { text: 'Help me quantize a model', icon: <Zap className="h-3 w-3" /> },
-    { text: 'Start fine-tuning', icon: <Brain className="h-3 w-3" /> },
-  ],
-  '/deploy': [
-    { text: 'List deployments', icon: <Rocket className="h-3 w-3" /> },
-    { text: 'Help me deploy a model', icon: <Rocket className="h-3 w-3" /> },
-  ],
-  '/vision': [
-    { text: 'List vision datasets', icon: <Activity className="h-3 w-3" /> },
-    { text: 'Help me train a vision model', icon: <Brain className="h-3 w-3" /> },
-  ],
+const TOOL_LABELS: Record<string, string> = {
+  list_models: 'List models',
+  quantize_status: 'Quantization status',
+  finetune_status: 'Fine-tune status',
+  list_datasets: 'List datasets',
+  list_finetune_models: 'List fine-tuned models',
+  list_vision_datasets: 'List vision datasets',
+  list_vision_models: 'List vision models',
+  list_deployments: 'List deployments',
+  deployment_status: 'Deployment status',
+  list_devices: 'List devices',
+  active_tasks: 'Active tasks',
+  recommend_models: 'Recommend models',
+  verify_recommendation: 'Verify recommendation',
+  navigate: 'Open page',
+  stop_quantize: 'Stop quantization',
+  start_deployment: 'Create deployment',
+  stop_deployment: 'Stop deployment',
+  vision_export: 'Export vision model',
+  quantize_start: 'Start quantization',
+  start_finetune: 'Start fine-tuning',
+  vision_train: 'Start vision training',
 };
 
-// ---- Tool Display Helpers ----
-
-const TOOL_ICONS: Record<string, React.ReactNode> = {
-  quantize: <Zap className="h-3.5 w-3.5 text-violet-400" />,
-  quantize_status: <Activity className="h-3.5 w-3.5 text-violet-400" />,
-  stop_quantize: <Square className="h-3.5 w-3.5 text-red-400" />,
-  start_finetune: <Brain className="h-3.5 w-3.5 text-emerald-400" />,
-  finetune_status: <Activity className="h-3.5 w-3.5 text-emerald-400" />,
-  stop_finetune: <Square className="h-3.5 w-3.5 text-red-400" />,
-  vision_train: <Eye className="h-3.5 w-3.5 text-pink-400" />,
-  vision_export: <Layers className="h-3.5 w-3.5 text-purple-400" />,
-  navigate: <ArrowRight className="h-3.5 w-3.5 text-primary" />,
-  list_models: <List className="h-3.5 w-3.5 text-primary" />,
-  list_datasets: <Database className="h-3.5 w-3.5 text-primary" />,
-  list_finetune_models: <List className="h-3.5 w-3.5 text-primary" />,
-  list_vision_datasets: <List className="h-3.5 w-3.5 text-pink-400" />,
-  list_vision_models: <List className="h-3.5 w-3.5 text-pink-400" />,
-  list_devices: <Cpu className="h-3.5 w-3.5 text-primary" />,
-  list_deployments: <Rocket className="h-3.5 w-3.5 text-primary" />,
-  start_deployment: <Rocket className="h-3.5 w-3.5 text-primary" />,
-  deployment_status: <Activity className="h-3.5 w-3.5 text-primary" />,
-  active_tasks: <Activity className="h-3.5 w-3.5 text-amber-400" />,
+const RISK_STYLE: Record<string, string> = {
+  mutate: 'text-amber-300 border-amber-400/30 bg-amber-400/10',
+  long_running: 'text-rose-300 border-rose-400/30 bg-rose-400/10',
 };
 
-const TOOL_NAMES: Record<string, string> = {
-  quantize: 'Quantize Model',
-  quantize_status: 'Quantization Status',
-  stop_quantize: 'Stop Quantization',
-  start_finetune: 'Start Fine-tuning',
-  finetune_status: 'Fine-tune Status',
-  stop_finetune: 'Stop Fine-tuning',
-  vision_train: 'Vision Training',
-  vision_export: 'Vision Export',
-  navigate: 'Navigate',
-  list_models: 'List Models',
-  list_datasets: 'List Datasets',
-  list_finetune_models: 'List Finetuned Models',
-  list_vision_datasets: 'List Vision Datasets',
-  list_vision_models: 'List Vision Models',
-  list_devices: 'List Devices',
-  list_deployments: 'List Deployments',
-  start_deployment: 'Deploy Model',
-  deployment_status: 'Deployment Status',
-  stop_deployment: 'Stop Deployment',
-  active_tasks: 'Active Tasks',
-};
-
-const LONG_RUNNING_TOOLS = ['quantize', 'start_finetune', 'vision_train'];
-
-function formatParams(params: Record<string, unknown>): string {
-  const entries = Object.entries(params).filter(([, v]) => v !== undefined && v !== '');
-  if (entries.length === 0) return '';
-  return entries.map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join(' | ');
+function label(tool: string): string {
+  return TOOL_LABELS[tool] ?? tool.replace(/_/g, ' ');
 }
 
-// ---- Action Card ----
+// ---- Small pieces ----
 
-function ActionCard({ action }: { action: AgentActionResult }) {
-  const resultStr = typeof action.result === 'string'
-    ? action.result
-    : JSON.stringify(action.result);
-  const displayResult = resultStr.length > 150 ? resultStr.slice(0, 150) + '...' : resultStr;
-  const isExecuting = action.result === 'Executing...';
-  const isLongRunning = LONG_RUNNING_TOOLS.includes(action.tool);
-
+function StepTrace({ events, live }: { events: TraceEvent[]; live?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const steps = events.filter(e => e.type === 'narration' || e.type === 'tool_result');
+  if (steps.length === 0) return null;
+  const toolCount = events.filter(e => e.type === 'tool_result').length;
+  const failed = events.filter(e => e.type === 'tool_result' && e.ok === false).length;
+  const isOpen = open || !!live;
   return (
-    <div className="my-2 rounded-xl border border-white/[0.06] bg-accent/20 p-3 text-xs overflow-hidden relative">
-      <div className="absolute top-0 left-0 right-0 h-0.5 nexus-gradient" />
-      <div className="flex items-center gap-2">
-        <div className="h-7 w-7 rounded-lg bg-primary/10 flex items-center justify-center shrink-0">
-          {TOOL_ICONS[action.tool] || <Zap className="h-3.5 w-3.5 text-primary" />}
-        </div>
-        <div className="flex-1 min-w-0">
-          <span className="font-semibold text-foreground">{TOOL_NAMES[action.tool] || action.tool}</span>
-          {action.params && Object.keys(action.params).length > 0 && (
-            <span className="text-[10px] text-muted-foreground block truncate">{formatParams(action.params)}</span>
+    <div className="mt-2 min-w-0">
+      <button
+        type="button"
+        onClick={() => setOpen(o => !o)}
+        className="flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-[11px] text-muted-foreground hover:bg-white/[0.04] hover:text-foreground"
+        aria-expanded={isOpen}
+      >
+        {isOpen ? <ChevronDown className="h-3 w-3 shrink-0" /> : <ChevronRight className="h-3 w-3 shrink-0" />}
+        <Wrench className="h-3 w-3 shrink-0" />
+        <span className="truncate">
+          Steps: {toolCount} tool call{toolCount === 1 ? '' : 's'}{failed ? `, ${failed} failed` : ''}
+        </span>
+      </button>
+      {isOpen && (
+        <ol className="mt-1 space-y-2 border-l border-white/[0.08] pl-3">
+          {steps.map((e, i) =>
+            e.type === 'narration' ? (
+              <li key={i} className="min-w-0 text-[12px] text-muted-foreground">
+                <Markdown className="text-[12px] text-muted-foreground">{e.text ?? ''}</Markdown>
+              </li>
+            ) : (
+              <li key={i} className="min-w-0 text-[11px]">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  {e.ok ? <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-400" /> : <XCircle className="h-3 w-3 shrink-0 text-red-400" />}
+                  <span className="font-medium text-foreground/90">{label(e.tool ?? '')}</span>
+                </div>
+                {e.args !== undefined && e.args !== null && typeof e.args === 'object' && Object.keys(e.args).length > 0 && (
+                  <code className="mt-0.5 block max-w-full overflow-x-auto whitespace-pre rounded bg-black/20 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                    {JSON.stringify(e.args)}
+                  </code>
+                )}
+                {!e.ok && e.error && <p className="mt-0.5 break-words text-red-300/90">{e.error}</p>}
+              </li>
+            ),
           )}
-        </div>
-        {isExecuting ? (
-          <div className="flex items-center gap-1 text-primary shrink-0">
-            <Loader2 className="h-3 w-3 animate-spin" />
-            <span className="text-[10px]">Running</span>
-          </div>
-        ) : action.success ? (
-          <Badge variant="success" className="text-[10px] px-1.5 py-0 h-4 animate-scale-in shrink-0">
-            <CheckCircle2 className="h-2.5 w-2.5 mr-0.5" />
-            Done
-          </Badge>
-        ) : (
-          <Badge variant="destructive" className="text-[10px] px-1.5 py-0 h-4 shrink-0">
-            <XCircle className="h-2.5 w-2.5 mr-0.5" />
-            Error
-          </Badge>
-        )}
-      </div>
-      {!isExecuting && displayResult && (
-        <div className="mt-2 text-muted-foreground leading-relaxed bg-accent/30 rounded-lg p-2 break-all">
-          {displayResult}
-        </div>
-      )}
-      {isLongRunning && action.success && !isExecuting && (
-        <div className="mt-2 flex items-center gap-1.5 text-emerald-400 text-[10px] animate-celebrate">
-          <Sparkles className="h-3 w-3" />
-          Job started! Check the page for live progress.
-        </div>
-      )}
-      {action.duration > 0 && !isExecuting && (
-        <span className="text-[9px] text-muted-foreground/50 mt-1.5 block">{action.duration}ms</span>
+        </ol>
       )}
     </div>
   );
 }
 
-// ---- Panel Component ----
+function ApprovalCard({
+  pending, onDecide, busy,
+}: { pending: PendingApproval; onDecide: (approve: boolean) => void; busy: boolean }) {
+  const risky = pending.risk === 'long_running';
+  return (
+    <div className={cn('mt-2 min-w-0 rounded-lg border p-3', RISK_STYLE[pending.risk] ?? 'border-white/10 bg-white/[0.03]')}>
+      <div className="flex items-start gap-2">
+        <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+        <div className="min-w-0 flex-1">
+          <p className="text-[13px] font-semibold text-foreground">Approval needed: {label(pending.tool)}</p>
+          <p className="mt-0.5 text-[11px] text-muted-foreground">
+            {risky ? 'Starts long-running compute. ' : 'Changes platform state. '}
+            The agent will not run this until you decide.
+          </p>
+          {pending.args !== null && typeof pending.args === 'object' && Object.keys(pending.args).length > 0 && (
+            <pre className="mt-2 max-h-32 max-w-full overflow-auto rounded bg-black/30 p-2 font-mono text-[11px] text-foreground/80">
+              {JSON.stringify(pending.args, null, 2)}
+            </pre>
+          )}
+          <div className="mt-2.5 flex flex-wrap gap-2">
+            <Button size="sm" disabled={busy} onClick={() => onDecide(true)} className="nexus-gradient h-8 border-0 text-white">
+              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+              Approve
+            </Button>
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => onDecide(false)} className="h-8">
+              Decline
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Bubble({
+  msg, onDecide, busy,
+}: { msg: UiMessage; onDecide: (msg: UiMessage, approve: boolean) => void; busy: boolean }) {
+  const isUser = msg.role === 'user';
+  return (
+    <div className={cn('flex min-w-0 gap-2', isUser ? 'justify-end' : 'justify-start')}>
+      {!isUser && (
+        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg nexus-gradient">
+          <Bot className="h-3.5 w-3.5 text-white" />
+        </div>
+      )}
+      <div
+        className={cn(
+          'min-w-0 max-w-[88%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed sm:max-w-[80%]',
+          isUser
+            ? 'bg-primary/15 text-foreground border border-primary/25 whitespace-pre-wrap break-words'
+            : 'bg-white/[0.04] text-foreground border border-white/[0.06]',
+        )}
+      >
+        {isUser ? (
+          msg.content
+        ) : msg.content ? (
+          <Markdown>{msg.content}</Markdown>
+        ) : msg.pending ? null : msg.error ? (
+          <p className="text-red-300 break-words">{msg.error}</p>
+        ) : (
+          <span className="inline-flex items-center gap-1.5 text-[12px] text-muted-foreground">
+            <Loader2 className="h-3 w-3 animate-spin text-primary" /> Working…
+          </span>
+        )}
+        {msg.pending && <ApprovalCard pending={msg.pending} busy={busy} onDecide={approve => onDecide(msg, approve)} />}
+        {!isUser && msg.stopped && (
+          <p className="mt-2 inline-flex items-center gap-1.5 text-[11px] text-amber-300/90">
+            <Square className="h-2.5 w-2.5 fill-current" /> Stopped. Partial answer shown above.
+          </p>
+        )}
+        {!isUser && msg.events && <StepTrace events={msg.events} live={busy && msg.content === ''} />}
+      </div>
+    </div>
+  );
+}
+
+// ---- Panel ----
 
 export function AgentChatPanel() {
   const { isOpen, closePanel } = useAgentChat();
-  const pathname = usePathname();
   const router = useRouter();
 
-  const [messages, setMessages] = useState<AgentChatMessage[]>([]);
+  const [messages, setMessages] = useState<UiMessage[]>([]);
   const [input, setInput] = useState('');
-  const [streaming, setStreaming] = useState(false);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [mode, setMode] = useState<Mode>('ask');
+  const [fullscreen, setFullscreen] = useState(false);
+  const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  // Restore messages from sessionStorage
+  // Restore conversation for this browser session
   useEffect(() => {
     try {
-      const stored = sessionStorage.getItem('nexus-agent-messages');
+      const stored = sessionStorage.getItem('nexus-agent-v2-messages');
       if (stored) {
-        const parsed = JSON.parse(stored) as AgentChatMessage[];
-        if (Array.isArray(parsed) && parsed.length > 0) setMessages(parsed);
+        const parsed = JSON.parse(stored) as UiMessage[];
+        if (Array.isArray(parsed)) setMessages(parsed);
       }
+      const m = sessionStorage.getItem('nexus-agent-v2-mode');
+      if (m === 'ask' || m === 'auto') setMode(m);
     } catch { /* ignore */ }
   }, []);
 
-  // Persist messages
   useEffect(() => {
-    if (messages.length > 0) {
-      sessionStorage.setItem('nexus-agent-messages', JSON.stringify(messages.slice(-100)));
-    }
+    try {
+      sessionStorage.setItem('nexus-agent-v2-messages', JSON.stringify(messages.slice(-60)));
+    } catch { /* ignore */ }
   }, [messages]);
 
-  // Auto-scroll
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, streaming]);
+    try { sessionStorage.setItem('nexus-agent-v2-mode', mode); } catch { /* ignore */ }
+  }, [mode]);
 
-  // Focus input when panel opens
   useEffect(() => {
-    if (isOpen) {
-      setTimeout(() => inputRef.current?.focus(), 300);
-    }
+    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages, busy]);
+
+  useEffect(() => {
+    if (isOpen) setTimeout(() => inputRef.current?.focus(), 250);
   }, [isOpen]);
+
+  // Esc leaves full-screen first, then closes the panel
+  useEffect(() => {
+    if (!isOpen) return;
+    function onKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        if (fullscreen) setFullscreen(false);
+        else closePanel();
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, fullscreen, closePanel]);
+
+  // Lock page scroll while the panel covers the screen on phones or in full-screen
+  useEffect(() => {
+    if (!isOpen) return;
+    const lock = fullscreen || window.matchMedia('(max-width: 639px)').matches;
+    if (lock) {
+      const prev = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+      return () => { document.body.style.overflow = prev; };
+    }
+  }, [isOpen, fullscreen]);
 
   const clearMessages = useCallback(() => {
     setMessages([]);
-    sessionStorage.removeItem('nexus-agent-messages');
+    try { sessionStorage.removeItem('nexus-agent-v2-messages'); } catch { /* ignore */ }
   }, []);
 
-  const sendMessage = useCallback(async (text: string) => {
-    if (!text.trim() || streaming) return;
+  /** Apply the trace's navigation requests in the browser. */
+  const followNavigation = useCallback((events: TraceEvent[] | undefined) => {
+    for (const e of events ?? []) {
+      if (e.type === 'tool_result' && e.tool === 'navigate' && e.ok) {
+        const path = (e.args as { path?: string } | undefined)?.path;
+        if (typeof path === 'string' && path.startsWith('/')) router.push(path);
+      }
+    }
+  }, [router]);
 
-    const userMsg: AgentChatMessage = {
-      id: generateId(),
-      role: 'user',
-      content: text.trim(),
-      timestamp: Date.now(),
-    };
-
-    const assistantMsg: AgentChatMessage = {
-      id: generateId(),
-      role: 'assistant',
-      content: '',
-      timestamp: Date.now(),
-      actions: [],
-    };
-
-    const allMessages = [...messages, userMsg];
-    setMessages([...allMessages, assistantMsg]);
-    setInput('');
-    setStreaming(true);
-
+  /**
+   * Stream one agent request (SSE). `target` is the assistant message being filled in.
+   * Text arrives as 'text' events, trace steps as 'trace', and the final result as 'done'.
+   * The abort controller is stored so the Stop button can cancel the request; the server stops too.
+   */
+  const streamAgent = useCallback(async (body: Record<string, unknown>, targetId: string) => {
     const controller = new AbortController();
     abortRef.current = controller;
-
+    const update = (fn: (m: UiMessage) => UiMessage) =>
+      setMessages(prev => prev.map(m => (m.id === targetId ? fn(m) : m)));
     try {
-      const res = await fetch('/api/agent/chat', {
+      const res = await fetch('/api/agent/v2', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: allMessages, pageContext: pathname }),
+        headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+        body: JSON.stringify({ task: 'chat', stream: true, ...body }),
         signal: controller.signal,
       });
-
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ error: `Error ${res.status}` }));
-        setMessages(prev => {
-          const updated = [...prev];
-          const last = updated[updated.length - 1];
-          if (last.role === 'assistant') {
-            last.content = err.error || 'Something went wrong.';
-          }
-          return [...updated];
-        });
-        setStreaming(false);
-        return;
+      if (!res.ok || !res.body) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
       }
-
-      const reader = res.body?.getReader();
+      const reader = res.body.getReader();
       const decoder = new TextDecoder();
-      let buffer = '';
-
-      while (reader) {
-        const { done, value } = await reader.read();
+      let buf = '';
+      // Text of the current model step. If the step calls tools, it becomes a 'narration' step in the trace.
+      let stepText = '';
+      let finished = false;
+      while (!finished) {
+        const { value, done } = await reader.read();
         if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-
-        let eventType = '';
-        for (const line of lines) {
-          if (line.startsWith('event: ')) {
-            eventType = line.slice(7);
-          } else if (line.startsWith('data: ')) {
-            try {
-              const data = JSON.parse(line.slice(6));
-
-              if (eventType === 'token') {
-                setMessages(prev => {
-                  const updated = [...prev];
-                  const last = updated[updated.length - 1];
-                  if (last.role === 'assistant') {
-                    last.content += data.text || '';
-                  }
-                  return [...updated];
-                });
-              } else if (eventType === 'action_start') {
-                setMessages(prev => {
-                  const updated = [...prev];
-                  const last = updated[updated.length - 1];
-                  if (last.role === 'assistant') {
-                    if (!last.actions) last.actions = [];
-                    last.actions.push({
-                      tool: data.tool,
-                      params: data.params,
-                      success: false,
-                      result: 'Executing...',
-                      duration: 0,
-                    });
-                  }
-                  return [...updated];
-                });
-              } else if (eventType === 'action_result') {
-                setMessages(prev => {
-                  const updated = [...prev];
-                  const last = updated[updated.length - 1];
-                  if (last.role === 'assistant' && last.actions && last.actions.length > 0) {
-                    const lastAction = last.actions[last.actions.length - 1];
-                    lastAction.success = data.success;
-                    lastAction.result = data.result;
-                    lastAction.duration = data.duration;
-                  }
-                  return [...updated];
-                });
-              } else if (eventType === 'navigate') {
-                const path = data.path as string;
-                if (path) {
-                  // Handle pipeline tab navigation
-                  if (path.includes('?tab=')) {
-                    const [base, query] = path.split('?');
-                    const tab = new URLSearchParams(query).get('tab');
-                    if (tab) sessionStorage.setItem('nexus-pipeline-tab', tab);
-                    router.push(base);
-                  } else {
-                    router.push(path);
-                  }
-                }
-              } else if (eventType === 'summary') {
-                setMessages(prev => {
-                  const updated = [...prev];
-                  const last = updated[updated.length - 1];
-                  if (last.role === 'assistant') {
-                    last.content += data.text || '';
-                  }
-                  return [...updated];
-                });
-              } else if (eventType === 'error') {
-                setMessages(prev => {
-                  const updated = [...prev];
-                  const last = updated[updated.length - 1];
-                  if (last.role === 'assistant') {
-                    last.content += `\n\nError: ${data.error}`;
-                  }
-                  return [...updated];
-                });
-              } else if (eventType === 'done') {
-                // Stream complete
+        buf += decoder.decode(value, { stream: true });
+        let idx: number;
+        while ((idx = buf.indexOf('\n\n')) >= 0) {
+          const raw = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          let event = 'message';
+          let data = '';
+          for (const line of raw.split('\n')) {
+            if (line.startsWith('event: ')) event = line.slice(7);
+            else if (line.startsWith('data: ')) data += line.slice(6);
+          }
+          if (!data) continue;
+          const payload = JSON.parse(data);
+          if (event === 'text') {
+            const delta = payload.delta as string;
+            stepText += delta;
+            update(m => ({ ...m, content: m.content + delta }));
+          } else if (event === 'trace') {
+            const e = payload as TraceEvent;
+            if (e.type === 'model') {
+              const calledTools = Number((e as unknown as { toolCallCount?: number }).toolCallCount ?? 0) > 0;
+              if (calledTools && stepText.trim()) {
+                const narration: TraceEvent = { type: 'narration', text: stepText.trim() };
+                update(m => ({ ...m, content: '', events: [...(m.events ?? []), narration] }));
               }
-            } catch {
-              // skip malformed data
+              stepText = '';
+            } else {
+              update(m => ({ ...m, events: [...(m.events ?? []), e] }));
             }
+          } else if (event === 'done') {
+            const d = payload as { runId: string; text: string; pending: PendingApproval | null; events: TraceEvent[]; stopReason: string };
+            update(m => ({
+              ...m,
+              runId: d.runId,
+              pending: d.pending,
+              content: d.text ? d.text : m.content,
+              stopped: d.stopReason === 'cancelled' ? true : m.stopped,
+            }));
+            followNavigation(d.events);
+            finished = true;
+          } else if (event === 'error') {
+            throw new Error((payload as { error?: string }).error || 'The agent failed.');
           }
         }
       }
+      try { await reader.cancel(); } catch { /* already finished */ }
     } catch (err) {
-      if ((err as Error).name !== 'AbortError') {
-        setMessages(prev => {
-          const updated = [...prev];
-          const last = updated[updated.length - 1];
-          if (last.role === 'assistant') {
-            last.content = last.content || 'Agent is temporarily busy, please try again.';
-          }
-          return [...updated];
-        });
+      if (controller.signal.aborted) {
+        update(m => ({ ...m, stopped: true, pending: null }));
+      } else {
+        update(m => ({ ...m, error: err instanceof Error ? err.message : 'The agent failed.' }));
       }
     } finally {
-      setStreaming(false);
-      abortRef.current = null;
+      if (abortRef.current === controller) abortRef.current = null;
     }
-  }, [messages, streaming, pathname, router]);
+  }, [followNavigation]);
 
-  const handleSubmit = useCallback((e: React.FormEvent) => {
-    e.preventDefault();
-    sendMessage(input);
-  }, [input, sendMessage]);
-
-  const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      sendMessage(input);
+  const sendMessage = useCallback(async (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed || busy) return;
+    const history = messages
+      .filter(m => (m.role === 'user' || m.role === 'assistant') && m.content && !m.error)
+      .slice(-12)
+      .map(m => ({ role: m.role, content: m.content }));
+    const userMsg: UiMessage = { id: generateId(), role: 'user', content: trimmed };
+    const pendingMsg: UiMessage = { id: generateId(), role: 'assistant', content: '', events: [] };
+    setMessages(prev => [...prev, userMsg, pendingMsg]);
+    setInput('');
+    setBusy(true);
+    try {
+      await streamAgent({ message: trimmed, history, mode }, pendingMsg.id);
+    } finally {
+      setBusy(false);
     }
-  }, [input, sendMessage]);
+  }, [busy, messages, mode, streamAgent]);
 
-  // Clean action tags from displayed text
-  function cleanDisplayText(text: string): string {
-    return text
-      .replace(/\[ACTION:\w+\][\s\S]*?\[\/ACTION\]/g, '')
-      .replace(/\[NAVIGATE:\/[^\]]*\]/g, '')
-      .trim();
-  }
+  const decide = useCallback(async (msg: UiMessage, approve: boolean) => {
+    if (!msg.runId || busy) return;
+    setBusy(true);
+    setMessages(prev => prev.map(m => (m.id === msg.id ? { ...m, pending: null } : m)));
+    try {
+      await streamAgent({ resume: { runId: msg.runId, approve } }, msg.id);
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, streamAgent]);
 
-  const suggestions = PAGE_SUGGESTIONS[pathname] || QUICK_ACTIONS;
+  const stop = useCallback(() => { abortRef.current?.abort(); }, []);
 
   if (!isOpen) return null;
 
+  const onSubmit = (e: FormEvent) => { e.preventDefault(); sendMessage(input); };
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(input); }
+  };
+
   return (
     <>
-      {/* Mobile backdrop */}
+      {/* Backdrop on phones and in full-screen */}
       <div
-        className="fixed inset-0 z-40 bg-black/60 md:hidden animate-fade-in"
-        onClick={closePanel}
+        className={cn('fixed inset-0 z-40 bg-black/60 animate-fade-in', fullscreen ? '' : 'sm:hidden')}
+        onClick={() => (fullscreen ? setFullscreen(false) : closePanel())}
       />
 
-      {/* Panel */}
-      <div
+      <aside
+        role="dialog"
+        aria-label="Nexus agent"
         className={cn(
-          'fixed top-0 right-0 z-50 h-screen flex flex-col',
-          'bg-card/95 backdrop-blur-xl border-l border-white/[0.06] shadow-2xl',
-          'w-full sm:w-80 md:w-80',
-          'animate-slide-in-right'
+          'fixed z-50 flex flex-col bg-card/95 backdrop-blur-xl shadow-2xl',
+          fullscreen
+            ? 'inset-0'
+            : 'inset-0 sm:inset-y-0 sm:left-auto sm:right-0 sm:w-[420px] sm:border-l sm:border-white/[0.06]',
+          'h-[100dvh] max-h-[100dvh] min-w-0 overflow-hidden',
         )}
       >
         {/* Header */}
-        <div className="relative flex h-14 items-center justify-between px-4 border-b border-white/[0.04] shrink-0">
+        <header className="relative flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/[0.06] px-3 sm:px-4">
           <div className="absolute inset-x-0 top-0 h-px nexus-gradient" />
-          <div className="flex items-center gap-2.5">
-            <div className="h-8 w-8 rounded-lg nexus-gradient flex items-center justify-center shadow-md shadow-primary/20">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg nexus-gradient shadow-md shadow-primary/20">
               <Bot className="h-4 w-4 text-white" />
             </div>
-            <div>
-              <span className="text-sm font-bold text-foreground">Nexus Agent</span>
-              <span className="text-[10px] text-muted-foreground block -mt-0.5">AI Copilot</span>
+            <div className="min-w-0">
+              <p className="truncate text-sm font-bold text-foreground">Nexus Agent</p>
+              <p className="truncate text-[10px] text-muted-foreground">Local model · tools · approvals</p>
             </div>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-0.5">
+            <div className="mr-1 hidden rounded-lg border border-white/[0.08] p-0.5 text-[11px] sm:flex" role="radiogroup" aria-label="Approval mode">
+              {(['ask', 'auto'] as Mode[]).map(m => (
+                <button
+                  key={m}
+                  type="button"
+                  role="radio"
+                  aria-checked={mode === m}
+                  onClick={() => setMode(m)}
+                  className={cn('rounded-md px-2 py-1 capitalize transition-colors',
+                    mode === m ? 'bg-primary/20 text-foreground' : 'text-muted-foreground hover:text-foreground')}
+                >
+                  {m === 'ask' ? 'Ask first' : 'Auto'}
+                </button>
+              ))}
+            </div>
             {messages.length > 0 && (
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={clearMessages}
-                className="h-7 w-7 text-muted-foreground hover:text-destructive"
-                title="Clear conversation"
-              >
+              <Button variant="ghost" size="icon" onClick={clearMessages} className="h-8 w-8 text-muted-foreground hover:text-destructive" title="Clear conversation" aria-label="Clear conversation">
                 <Trash2 className="h-3.5 w-3.5" />
               </Button>
             )}
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={closePanel}
-              className="h-7 w-7 text-muted-foreground hover:text-foreground"
-            >
+            <Button variant="ghost" size="icon" onClick={() => setFullscreen(f => !f)} className="hidden h-8 w-8 text-muted-foreground hover:text-foreground sm:inline-flex" title={fullscreen ? 'Exit full screen (Esc)' : 'Full screen'} aria-label={fullscreen ? 'Exit full screen' : 'Full screen'}>
+              {fullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+            </Button>
+            <Button variant="ghost" size="icon" onClick={closePanel} className="h-8 w-8 text-muted-foreground hover:text-foreground" aria-label="Close agent">
               <X className="h-4 w-4" />
             </Button>
+          </div>
+        </header>
+
+        {/* Mobile mode switch */}
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-white/[0.04] px-3 py-1.5 sm:hidden">
+          <span className="text-[11px] text-muted-foreground">Approvals</span>
+          <div className="flex rounded-lg border border-white/[0.08] p-0.5 text-[11px]">
+            {(['ask', 'auto'] as Mode[]).map(m => (
+              <button key={m} type="button" onClick={() => setMode(m)} className={cn('rounded-md px-2.5 py-1 capitalize', mode === m ? 'bg-primary/20 text-foreground' : 'text-muted-foreground')}>
+                {m === 'ask' ? 'Ask first' : 'Auto'}
+              </button>
+            ))}
           </div>
         </div>
 
         {/* Messages */}
-        <div className="flex-1 overflow-y-auto p-3 space-y-3">
-          {messages.length === 0 && !streaming && (
-            <div className="flex flex-col items-center gap-4 text-center p-4 pt-8">
-              <div className="h-14 w-14 rounded-2xl nexus-gradient flex items-center justify-center shadow-lg shadow-primary/20">
-                <Bot className="h-7 w-7 text-white" />
-              </div>
-              <div>
-                <p className="text-sm font-semibold text-foreground mb-1">Nexus Agent</p>
-                <p className="text-xs text-muted-foreground leading-relaxed max-w-[220px]">
-                  Your AI copilot for model optimization.
-                </p>
-              </div>
-              <div className="w-full space-y-1 text-left px-2">
-                <p className="text-[10px] font-semibold text-muted-foreground/70 uppercase tracking-wider mb-1.5">What I can do</p>
-                {[
-                  { icon: <Zap className="h-3 w-3 text-violet-400" />, text: 'Quantize & compress models' },
-                  { icon: <Brain className="h-3 w-3 text-emerald-400" />, text: 'Fine-tune with LoRA/QLoRA' },
-                  { icon: <Eye className="h-3 w-3 text-pink-400" />, text: 'Train vision models (YOLO)' },
-                  { icon: <Rocket className="h-3 w-3 text-primary" />, text: 'Deploy & manage models' },
-                ].map(cap => (
-                  <div key={cap.text} className="flex items-center gap-2 text-[11px] text-muted-foreground py-0.5">
-                    {cap.icon}
-                    {cap.text}
-                  </div>
-                ))}
-              </div>
-              <div className="flex flex-wrap gap-1.5 justify-center mt-1">
-                {suggestions.map(q => (
-                  <button
-                    key={q.text}
-                    onClick={() => sendMessage(q.text)}
-                    className="flex items-center gap-1.5 text-[11px] bg-accent/50 hover:bg-accent border border-white/[0.06] text-muted-foreground hover:text-foreground rounded-lg px-2.5 py-1.5 transition-colors"
-                  >
-                    {q.icon}
-                    {q.text}
-                  </button>
-                ))}
-              </div>
-              <p className="text-[10px] text-muted-foreground/50 mt-2">
-                Ctrl+. to toggle
-              </p>
-            </div>
-          )}
-
-          {messages.map((msg) => (
-            <div key={msg.id} className={cn('flex gap-2', msg.role === 'user' ? 'justify-end' : 'justify-start')}>
-              {msg.role === 'assistant' && (
-                <div className="h-6 w-6 rounded-md nexus-gradient flex items-center justify-center shrink-0 mt-0.5">
-                  <Bot className="h-3 w-3 text-white" />
+        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+          <div className={cn('mx-auto flex w-full min-w-0 flex-col gap-4 p-3 sm:p-4', fullscreen && 'max-w-3xl p-6')}>
+            {messages.length === 0 && (
+              <div className="flex min-w-0 flex-col items-center gap-4 pt-6 text-center">
+                <div className="flex h-14 w-14 items-center justify-center rounded-2xl nexus-gradient shadow-lg shadow-primary/20">
+                  <Sparkles className="h-7 w-7 text-white" />
                 </div>
-              )}
-              <div
-                className={cn(
-                  'max-w-[85%] rounded-xl px-3 py-2 text-sm leading-relaxed',
-                  msg.role === 'user'
-                    ? 'bg-primary/10 border border-primary/20 text-foreground'
-                    : 'bg-accent/30 border border-white/[0.04] text-foreground'
-                )}
-              >
-                {msg.role === 'assistant' ? (
-                  <>
-                    <div className="whitespace-pre-wrap break-words text-[13px]">
-                      {cleanDisplayText(msg.content)}
-                      {streaming && messages[messages.length - 1]?.id === msg.id && !msg.content && (
-                        <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
-                          <Loader2 className="h-3 w-3 animate-spin text-primary" />
-                          Thinking...
-                        </span>
-                      )}
-                      {streaming && messages[messages.length - 1]?.id === msg.id && msg.content && (
-                        <span className="inline-block h-1.5 w-1.5 rounded-full bg-primary animate-pulse ml-1 align-middle" />
-                      )}
-                    </div>
-                    {msg.actions && msg.actions.length > 0 && (
-                      <div className="mt-1">
-                        {msg.actions.map((action, i) => (
-                          <ActionCard key={`${msg.id}-action-${i}`} action={action} />
-                        ))}
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <div className="whitespace-pre-wrap break-words text-[13px]">{msg.content}</div>
-                )}
+                <div>
+                  <p className="text-sm font-semibold text-foreground">How can I help?</p>
+                  <p className="mx-auto mt-1 max-w-[260px] text-xs leading-relaxed text-muted-foreground">
+                    Recommend models for a device, check jobs, or start work. Anything that changes state or starts compute asks you first.
+                  </p>
+                </div>
+                <div className="flex w-full min-w-0 flex-col gap-1.5">
+                  {SUGGESTIONS.map(q => (
+                    <button
+                      key={q}
+                      type="button"
+                      onClick={() => sendMessage(q)}
+                      className="w-full min-w-0 rounded-xl border border-white/[0.06] bg-white/[0.03] px-3 py-2 text-left text-[12.5px] text-muted-foreground transition-colors hover:border-primary/30 hover:bg-white/[0.06] hover:text-foreground"
+                    >
+                      {q}
+                    </button>
+                  ))}
+                </div>
+                <p className="hidden text-[10px] text-muted-foreground/60 sm:block">Ctrl+. toggles this panel · Esc closes</p>
               </div>
-            </div>
-          ))}
-          <div ref={messagesEndRef} />
+            )}
+
+            {messages.map(m => (
+              <Bubble key={m.id} msg={m} busy={busy} onDecide={decide} />
+            ))}
+            <div ref={endRef} />
+          </div>
         </div>
 
-        {/* Input */}
-        <form onSubmit={handleSubmit} className="border-t border-white/[0.04] p-3 shrink-0">
-          <div className="flex items-end gap-2">
+        {/* Composer */}
+        <form onSubmit={onSubmit} className="shrink-0 border-t border-white/[0.06] p-2.5 sm:p-3">
+          <div className={cn('mx-auto flex w-full min-w-0 items-end gap-2', fullscreen && 'max-w-3xl')}>
             <textarea
               ref={inputRef}
               value={input}
               onChange={e => setInput(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder="Ask anything..."
+              onKeyDown={onKeyDown}
+              placeholder="Ask the agent…"
               rows={1}
-              className="flex-1 resize-none rounded-xl border border-white/[0.06] bg-[var(--input-bg)] px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:ring-1 focus:ring-primary/50 min-h-[40px] max-h-[120px]"
-              disabled={streaming}
+              aria-label="Message the agent"
+              className="max-h-32 min-h-[40px] min-w-0 flex-1 resize-none rounded-xl border border-white/[0.08] bg-[var(--input-bg)] px-3 py-2.5 text-[16px] leading-snug text-foreground placeholder:text-muted-foreground/50 focus:outline-none focus:ring-1 focus:ring-primary/50 sm:text-sm"
             />
-            <Button
-              type="submit"
-              size="icon"
-              disabled={!input.trim() || streaming}
-              className="h-[40px] w-[40px] nexus-gradient border-0 text-white shrink-0 disabled:opacity-40"
-            >
-              {streaming ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
+            {busy ? (
+              <Button type="button" size="icon" onClick={stop} aria-label="Stop" title="Stop" className="h-10 w-10 shrink-0 border-0 bg-red-500/90 text-white hover:bg-red-500">
+                <Square className="h-3.5 w-3.5 fill-current" />
+              </Button>
+            ) : (
+              <Button type="submit" size="icon" disabled={!input.trim()} aria-label="Send" className="h-10 w-10 shrink-0 border-0 nexus-gradient text-white disabled:opacity-40">
                 <Send className="h-4 w-4" />
-              )}
-            </Button>
+              </Button>
+            )}
           </div>
         </form>
-      </div>
+      </aside>
     </>
   );
 }

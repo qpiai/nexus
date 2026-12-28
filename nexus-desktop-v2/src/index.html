@@ -273,6 +273,18 @@
       box-shadow: 0 2px 12px rgba(0,0,0,0.1);
     }
     .model-info { flex: 1; min-width: 0; }
+    .model-row.recommended { border-color: #34d399; background: rgba(52,211,153,0.07); box-shadow: 0 0 0 1px rgba(52,211,153,0.35); }
+    .model-row.too-big { opacity: .6; }
+    .model-row.alt-pick { border-color: rgba(52,211,153,0.35); }
+    .picks-head { font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #8b8b9e; margin: 4px 2px 8px; }
+    .picks-head .tip { cursor: help; }
+    .show-all { margin-top: 10px; width: 100%; }
+    .rec-badge { font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+    .rec-best { color: #0b3d2a; background: #34d399; }
+    .rec-safe { color: #34d399; background: rgba(52,211,153,0.12); }
+    .rec-tight { color: #F59E0B; background: rgba(245,158,11,0.14); }
+    .rec-too_big { color: #f87171; background: rgba(248,113,113,0.14); }
+    .rec-reason { font-size: 11px; color: #8b8b9e; margin-top: 2px; }
     .model-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .model-meta { font-size: 11px; color: #8b8b9e; margin-top: 3px; }
     .model-actions { display: flex; gap: 6px; align-items: center; flex-shrink: 0; }
@@ -291,6 +303,7 @@
     .badge-vlm { color: #8B5CF6; background: rgba(139,92,246,0.12); border-color: rgba(139,92,246,0.2); }
     .badge-llm { color: #3B82F6; background: rgba(59,130,246,0.12); border-color: rgba(59,130,246,0.2); }
     .badge-local { color: #34d399; background: rgba(52,211,153,0.12); border-color: rgba(52,211,153,0.2); }
+    .badge-vision { background: rgba(196,181,253,0.12); color: #c4b5fd; border: 1px solid rgba(196,181,253,0.25); }
     .badge-server { color: #7b9fc7; background: rgba(123,159,199,0.12); border-color: rgba(123,159,199,0.2); }
 
     /* ═══ Progress ═══ */
@@ -506,16 +519,32 @@
     .stagger-3 { animation-delay: 0.15s; }
     .stagger-4 { animation-delay: 0.2s; }
     .stagger-5 { animation-delay: 0.25s; }
+  
+    .update-toast { position: fixed; right: 18px; bottom: 18px; z-index: 200; width: 340px; display: flex; gap: 12px; align-items: center;
+      padding: 14px 14px 14px 16px; border-radius: 16px; background: rgba(18,21,34,0.97); border: 1px solid rgba(52,211,153,0.35);
+      box-shadow: 0 12px 40px rgba(0,0,0,0.5); animation: utIn .25s ease-out; }
+    @keyframes utIn { from { transform: translateY(12px); opacity: 0; } to { transform: none; opacity: 1; } }
+    .ut-icon { font-size: 22px; } .ut-body { flex: 1; min-width: 0; }
+    .ut-title { font-weight: 600; font-size: 13px; } .ut-sub { font-size: 11px; color: #8b8b9e; margin-top: 2px; }
+    .ut-bar { height: 3px; border-radius: 3px; background: rgba(255,255,255,0.08); margin-top: 8px; display: none; overflow: hidden; }
+    .ut-bar > div { height: 100%; width: 0; background: #34d399; transition: width .3s; }
+    .ut-x { background: none; border: 0; color: #6b6b7e; cursor: pointer; font-size: 13px; padding: 4px; align-self: flex-start; }
+    .conn-toast { position: fixed; top: 58px; left: 50%; transform: translateX(-50%); z-index: 150; padding: 7px 16px; border-radius: 999px;
+      font-size: 12px; background: rgba(251,191,36,0.12); border: 1px solid rgba(251,191,36,0.35); color: #fbbf24; display: none; }
+    .chat-header select.model-pick { max-width: 260px; font-weight: 600; }
+    .pair-row { display: flex; gap: 8px; margin-top: 10px; }
+    .pair-row .form-input { flex: 1; }
   </style>
 </head>
 <body>
   <div class="app">
+    <div class="conn-toast" id="connToast"></div>
     <!-- Header -->
     <div class="header">
       <div class="header-left">
         <img src="../assets/qpiai_logo.jpg" class="logo-img" alt="QpiAI">
         <h1>QpiAI <span class="brand-accent">Nexus</span></h1>
-        <span class="version">v2.0</span>
+        <span class="version" id="appVersion"></span>
       </div>
       <div class="header-right">
         <div class="status">
@@ -525,6 +554,13 @@
       </div>
     </div>
 
+    <div id="updateBanner" class="update-toast" style="display:none">
+      <div class="ut-icon">&#10024;</div>
+      <div class="ut-body"><div class="ut-title" id="updateTitle">New version</div><div class="ut-sub" id="updateText"></div>
+        <div class="ut-bar" id="updateBar"><div id="updateBarFill"></div></div></div>
+      <button class="btn btn-sm btn-success" id="updateBtn" onclick="installUpdate()" style="display:none">Restart</button>
+      <button class="ut-x" onclick="dismissUpdate()" title="Later">&#10005;</button>
+    </div>
     <div class="main">
       <!-- Sidebar -->
       <div class="sidebar" id="sidebar">
@@ -559,7 +595,7 @@
               <span class="val" id="memVal">0%</span>
             </div>
           </div>
-          <div class="brand-tag">QpiAI Nexus &middot; Edge Intelligence</div>
+          
         </div>
       </div>
 
@@ -567,22 +603,31 @@
       <div class="page-area" id="pageArea">
         <!-- Connect page -->
         <div class="page active" id="page-connect">
-          <div class="hero-card">
+          <div class="hero-card" style="padding:22px 20px;">
             <img src="../assets/qpiai_logo.jpg" class="hero-logo" alt="QpiAI">
             <div class="hero-title">QpiAI <span class="grad">Nexus</span></div>
-            <div class="hero-sub">Edge intelligence for every device</div>
-            <div class="hero-pills">
-              <span class="hero-pill blue">&#129504; On-Device AI</span>
-              <span class="hero-pill magenta">&#128065; Vision</span>
-              <span class="hero-pill green">&#9889; Quantized</span>
+            <div class="hero-sub">Chat with AI on your computer</div>
+          </div>
+
+          <div class="card" id="apiShareCard" style="display:none;">
+            <div class="card-title">&#128268; Use this device from your own apps</div>
+            <div style="display:flex;align-items:center;gap:12px;">
+              <label style="display:flex;align-items:center;gap:10px;cursor:pointer;flex:1;">
+                <input type="checkbox" id="apiShareToggle" onchange="setApiShare(this.checked)" style="width:18px;height:18px;">
+                <span>Share the loaded model through my Nexus server's API</span>
+              </label>
+              <span id="apiShareBadge" class="badge badge-server">Off</span>
+            </div>
+            <div id="apiShareText" style="font-size:12px;color:#8b8b9e;margin-top:8px;">
+              Apps you build can call this device's model with a Nexus API key (OpenAI-compatible). Only the model you have loaded is shared, one request at a time, and only for keys that belong to your account. Turn it off any time.
             </div>
           </div>
 
           <div class="card">
-            <div class="card-title">&#128274; Server Connection</div>
+            <div class="card-title">&#128279; Connect</div>
 
             <div style="margin-bottom:12px;">
-              <label class="form-label">Server URL</label>
+              <label class="form-label">Server</label>
               <input type="text" class="form-input" id="serverUrl"
                      placeholder="https://your-nexus-server.com"
                      onkeydown="if(event.key==='Enter')document.getElementById('loginEmail').focus()">
@@ -608,31 +653,29 @@
             <div class="connect-msg" id="connectMsg"></div>
 
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-              <button class="btn btn-gradient" id="connectBtn" onclick="connectToServer()">&#128274; Login &amp; Connect</button>
-              <button class="btn btn-ghost" onclick="showPage('chat-list')">Skip &mdash; Use Offline</button>
+              <button class="btn btn-gradient" id="connectBtn" onclick="connectToServer()">Connect</button>
+              <button class="btn btn-ghost" onclick="showPage('chat-list')">Use offline</button>
               <button class="btn btn-ghost" id="disconnectBtn" style="display:none;color:#f87171;" onclick="disconnectFromServer()">Disconnect</button>
             </div>
 
-            <p style="font-size:10px;color:#555;margin-top:10px;line-height:1.5;">
-              Default test credentials: <span style="color:#7b9fc7;">admin</span> / <span style="color:#7b9fc7;">qpiai-nexus</span><br>
-              Google OAuth users: set a password via the web dashboard first.
-            </p>
+            <div class="pair-row">
+              <input type="text" class="form-input" id="pairInput" placeholder="Or paste the pairing link from the Devices page"
+                     onkeydown="if(event.key==='Enter')pairFromLink()">
+              <button class="btn btn-ghost" onclick="pairFromLink()">Pair</button>
+            </div>
           </div>
 
           <div class="card">
-            <div class="card-title">&#9881; Inference Mode</div>
+            <div class="card-title">&#9889; Run models</div>
             <div class="mode-toggle">
               <button class="mode-btn active" id="modeLocal" onclick="setMode('local')">&#128187; On-Device</button>
               <button class="mode-btn" id="modeServer" onclick="setMode('server')">&#9729; Server</button>
             </div>
-            <p style="font-size:11px;color:#8b8b9e;line-height:1.6;">
-              <strong style="color:#34d399">On-Device:</strong> Download GGUF models and run locally with llama-server<br>
-              <strong style="color:#7b9fc7">Server:</strong> Stream inference from your Nexus server via SSE
-            </p>
+            <p style="font-size:11px;color:#8b8b9e;line-height:1.6;">On-Device runs models on this computer. Server streams answers from your Nexus server.</p>
           </div>
 
           <div class="card">
-            <div class="card-title">&#128187; System Information</div>
+            <div class="card-title">&#128187; This computer</div>
             <div id="deviceInfo" style="font-size:12px;color:#8b8b9e;line-height:1.8;">Loading...</div>
           </div>
         </div>
@@ -649,7 +692,7 @@
             <div id="serverModels">
               <div class="empty-state" style="padding:24px;">
                 <div class="icon">&#128279;</div>
-                <div class="sub">Connect to a server to browse models</div>
+                <div class="sub">Connect to a server to see its models</div>
               </div>
             </div>
           </div>
@@ -661,7 +704,7 @@
             <div id="localModels">
               <div class="empty-state" style="padding:24px;">
                 <div class="icon">&#128230;</div>
-                <div class="sub">No models downloaded yet</div>
+                <div class="sub">Nothing downloaded yet</div>
               </div>
             </div>
           </div>
@@ -670,15 +713,15 @@
         <!-- Chat list page -->
         <div class="page" id="page-chat-list">
           <div class="card">
-            <div class="card-title">&#128172; Start a Chat</div>
+            <div class="card-title">&#128172; Chats</div>
             <p style="font-size:12px;color:#8b8b9e;margin-bottom:14px;" id="chatListHint">
-              Select a model below to begin chatting. Download GGUF models for local inference or use server streaming.
+              Pick a model to start.
             </p>
             <div id="chatModelList">
               <div class="empty-state" style="padding:24px;">
                 <div class="icon">&#128172;</div>
-                <div class="title">No Models Available</div>
-                <div class="sub">Download models from the Models tab or connect to a server</div>
+                <div class="title">No models yet</div>
+                <div class="sub">Get a model from the Models tab</div>
               </div>
             </div>
           </div>
@@ -741,8 +784,12 @@
         <div class="chat-container" id="chatView">
           <div class="chat-header">
             <button class="btn btn-sm btn-ghost" onclick="closeChat()">&#8592; Back</button>
-            <span class="model-label" id="chatModelName"></span>
+            <span class="model-label" id="chatModelName" style="display:none"></span>
+            <select id="chatModelSelect" class="btn btn-sm btn-ghost model-pick" onchange="switchModel(this.value)" title="Switch model"></select>
             <span class="mode-badge" id="chatModeBadge">Local</span>
+            <select id="chatHistory" class="btn btn-sm btn-ghost" style="max-width:220px" onchange="switchChat(this.value)" title="Chat history"></select>
+            <button class="btn btn-sm btn-ghost" onclick="newChat()" title="New chat">&#65291; New chat</button>
+            <button class="btn btn-sm btn-ghost" onclick="deleteChat()" title="Delete this conversation">&#128465;</button>
             <span style="flex:1"></span>
             <span id="chatMetrics" style="font-size:11px;color:#7b9fc7;font-weight:500;"></span>
             <button class="btn btn-sm btn-danger hidden" id="stopServerBtn" onclick="stopServer()">Unload Model</button>
@@ -756,7 +803,7 @@
                 <img id="chatPreviewImg">
                 <button class="remove-img" onclick="clearChatImage()">&#10005;</button>
               </div>
-              <input type="text" id="chatInput" placeholder="Type a message..." onkeydown="if(event.key==='Enter'&&!event.shiftKey)sendChat()">
+              <input type="text" id="chatInput" placeholder="Message" onkeydown="if(event.key==='Enter'&&!event.shiftKey)sendChat()">
             </div>
             <button class="send-btn" id="sendBtn" onclick="sendChat()" disabled>&#9654;</button>
             <button class="send-btn stop hidden" id="stopGenBtn" onclick="stopGeneration()">&#9632;</button>

@@ -478,10 +478,10 @@ export function DevicesPanel() {
               <div className="space-y-3">
                 <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Android</p>
                 <div className="flex gap-3 justify-center flex-wrap">
-                  <a href="/nexus-v7.apk" download>
+                  <a href="/releases/nexus-android.apk" download>
                     <Button size="sm" className="gap-2 rounded-xl px-4 nexus-gradient border-0 text-white">
                       <Download className="h-4 w-4" />
-                      Android v7 APK
+                      Android app
                     </Button>
                   </a>
                 </div>
@@ -492,13 +492,13 @@ export function DevicesPanel() {
               <div className="space-y-3">
                 <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Desktop</p>
                 <div className="flex gap-3 justify-center flex-wrap">
-                  <a href="/nexus-desktop-windows.tar.gz" download>
+                  <a href="/releases/nexus-desktop-windows.zip" download>
                     <Button variant="outline" size="sm" className="gap-2 rounded-xl px-4">
                       <Monitor className="h-4 w-4" />
                       Windows (Portable)
                     </Button>
                   </a>
-                  <a href="/nexus-desktop-linux.AppImage" download>
+                  <a href="/releases/nexus-desktop-linux.AppImage" download>
                     <Button variant="outline" size="sm" className="gap-2 rounded-xl px-4">
                       <Monitor className="h-4 w-4" />
                       Linux (AppImage)

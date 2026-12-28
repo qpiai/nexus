@@ -169,12 +169,33 @@ def main():
             damp_percent=0.1,
         )
 
+        # Keep the whole model on the GPU when it fits: with the model on CPU, auto-gptq mixes devices
+        # (rotary embeddings on CPU, activations on GPU) and fails with a "same device" error.
+        load_kwargs = {}
+        try:
+            layers = getattr(model_config, "num_hidden_layers", 0) or 0
+            vocab = getattr(model_config, "vocab_size", 0) or 0
+            est_bytes = 2 * (12 * layers * (hidden_size or 0) ** 2 + vocab * (hidden_size or 0))
+            free_bytes, _total = torch.cuda.mem_get_info(0)
+            if est_bytes and est_bytes * 1.5 < free_bytes:
+                load_kwargs["device_map"] = {"": 0}
+                emit("progress", "Loading the model onto the GPU", 0.2)
+        except Exception:
+            pass
+
         model = AutoGPTQForCausalLM.from_pretrained(
             args.model,
             quantize_config,
             trust_remote_code=True,
             token=token,
+            **load_kwargs,
         )
+        if load_kwargs.get("device_map"):
+            # Non-persistent buffers (rotary inv_freq) are created on CPU by the loader; move them next to the weights.
+            for _m in model.model.modules():
+                for _n, _b in list(_m._buffers.items()):
+                    if _b is not None and _b.device.type == "cpu":
+                        _m._buffers[_n] = _b.to("cuda:0")
         emit("progress", "Model loaded successfully", 0.30)
     except Exception as e:
         emit("error", f"Failed to load model: {e}")

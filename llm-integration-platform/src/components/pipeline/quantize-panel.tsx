@@ -64,7 +64,9 @@ export function QuantizePanel({ onSwitchTab }: QuantizePanelProps) {
 
   useEffect(() => {
     const storedDevice = sessionStorage.getItem('nexus-device');
-    const storedRec = sessionStorage.getItem('nexus-recommendation');
+    const rawRec = sessionStorage.getItem('nexus-recommendation');
+    // Ready-made builds ("DOWNLOAD …" / "USE …") are fetched, not re-quantized — don't preselect them here.
+    const storedRec = rawRec && !/^\s*(DOWNLOAD|USE)\s/i.test(rawRec) ? rawRec : null;
     const storedFt = sessionStorage.getItem('nexus-finetuned');
     if (storedDevice) setDevice(JSON.parse(storedDevice));
     if (storedFt) {

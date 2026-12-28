@@ -23,13 +23,19 @@ data class MobileModel(
     @SerializedName("download_url") val downloadUrl: String,
     @SerializedName("recommended_ram_gb") val recommendedRamGB: Int,
     @SerializedName("mobile_compatible") val mobileCompatible: Boolean,
-    @SerializedName("is_vlm") val isVLM: Boolean = false
+    @SerializedName("is_vlm") val isVLM: Boolean = false,
+    val recommendation: com.nexus.v7.api.Recommendation? = null,
+    /** The server has this model's vision add-on (so it can be downloaded to see pictures on the phone). */
+    val vision: Boolean = false,
+    @SerializedName("projector_size_bytes") val projectorSizeBytes: Long = 0
 )
 
 data class MobileModelsResponse(val models: List<MobileModel>)
 
 class ModelDownloadManager(private val context: Context) {
     var authToken: String? = null
+    /** Lets the server score models for this device. */
+    var deviceId: String? = null
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -78,7 +84,7 @@ class ModelDownloadManager(private val context: Context) {
         val baseUrl = serverUrl.trimEnd('/')
 
         try {
-            val url = "$baseUrl/api/mobile/models"
+            val url = "$baseUrl/api/mobile/models" + (deviceId?.let { "?deviceId=" + java.net.URLEncoder.encode(it, "UTF-8") } ?: "")
             val request = Request.Builder().url(url).get().build()
             val response = client.newCall(request).execute()
             if (response.isSuccessful) {
@@ -184,8 +190,15 @@ class ModelDownloadManager(private val context: Context) {
     fun deleteModel(filename: String) {
         getModelFile(filename).delete()
         File(modelsDir, "$filename.tmp").delete()
+        File(modelsDir, "$filename.part").delete()
+        File(modelsDir, ModelDownloadService.visionName(filename)).delete()
+        File(modelsDir, ModelDownloadService.visionName(filename) + ".part").delete()
         prefs.edit().remove("downloaded_$filename").apply()
+        ModelDownloadService.cleanup(context, filename)
     }
+
+    /** The vision add-on for a downloaded model is on the phone. */
+    fun hasVisionAddon(filename: String): Boolean = File(modelsDir, ModelDownloadService.visionName(filename)).exists()
 
     // ── Vision Model Management ──
 

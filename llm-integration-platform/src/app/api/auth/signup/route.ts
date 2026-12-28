@@ -1,8 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createToken, COOKIE_NAME, TOKEN_MAX_AGE } from '@/lib/auth';
-import { findUserByEmail, createUser } from '@/lib/users';
+import { findUserByEmail, createUser, isSignupAllowed } from '@/lib/users';
 
 export async function POST(request: NextRequest) {
+  if (!isSignupAllowed()) {
+    return NextResponse.json(
+      { error: 'Sign-up is disabled. Ask an administrator to create an account for you.' },
+      { status: 403 }
+    );
+  }
   try {
     const { email, password, name } = await request.json();
 

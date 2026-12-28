@@ -1,5 +1,7 @@
 'use client';
 
+import { Markdown } from '@/components/markdown';
+import { ChatTabs } from '@/components/section-tabs';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { Header } from '@/components/header';
 import { Card, CardContent } from '@/components/ui/card';
@@ -20,6 +22,8 @@ interface ModelInfo {
   method: 'GGUF' | 'AWQ' | 'GPTQ' | 'BitNet' | 'MLX' | 'Finetune' | 'FP16';
   sizeMB: number;
   isVLM?: boolean;
+  vision?: boolean;
+  canAddVision?: boolean;
 }
 
 function parseThinkBlocks(content: string): { thinking: string | null; response: string } {
@@ -47,11 +51,48 @@ interface ChatMessage {
     tokens_generated: number;
     time_ms: number;
     tokens_per_sec: number;
+    prompt_tokens?: number;
+    ttft_ms?: number;
+    load_ms?: number;
   };
 }
 
 export default function ChatPage() {
   const [models, setModels] = useState<ModelInfo[]>([]);
+  const [visionJob, setVisionJob] = useState<{ pct: number; status: string } | null>(null);
+
+  const refreshModels = useCallback(async () => {
+    try {
+      const res = await fetch('/api/chat/models');
+      const data = await res.json();
+      setModels(data.models || []);
+    } catch { /* keep the old list */ }
+  }, []);
+
+  /** Download the selected GGUF model's vision projector so it can see images. */
+  const addVision = useCallback(async (file: string) => {
+    setVisionJob({ pct: 0, status: 'starting' });
+    try {
+      const res = await fetch('/api/chat/vision-addon', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: file }) });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || 'Could not add vision');
+      const id = body.job.id as string;
+      for (;;) {
+        await new Promise(r => setTimeout(r, 1000));
+        const r = await fetch(`/api/chat/vision-addon?id=${encodeURIComponent(id)}`);
+        const j = (await r.json()).job;
+        if (!j) throw new Error('Lost track of the download');
+        setVisionJob({ pct: j.bytesTotal ? j.bytesDone / j.bytesTotal : 0, status: j.status });
+        if (j.status === 'done') break;
+        if (j.status === 'failed' || j.status === 'cancelled') throw new Error(j.error || 'Download stopped');
+      }
+      await refreshModels();
+      setVisionJob(null);
+    } catch (e) {
+      setVisionJob(null);
+      setError((e as Error).message);
+    }
+  }, [refreshModels]);
   const [selectedModel, setSelectedModel] = useState<string>('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
@@ -123,14 +164,11 @@ export default function ChatPage() {
     const modelInfo = getSelectedModelInfo();
     if (!modelInfo) return;
 
-    // Warn if attaching image to non-VLM model
+    // Images need a model that can see: FP16/VLM, or a GGUF model with its vision add-on.
     if (imageFile && !modelInfo.isVLM) {
-      setError(`${modelInfo.method} models don't support image input. Use an FP16/VLM model for vision tasks.`);
-      return;
-    }
-    // GGUF VLMs need FP16 for image input (llama.cpp doesn't support multimodal)
-    if (imageFile && modelInfo.isVLM && modelInfo.method === 'GGUF') {
-      setError('GGUF models cannot process images. Download this model as FP16 (16-bit) from the Quantize page for vision chat.');
+      setError(modelInfo.canAddVision
+        ? (visionJob ? 'Adding vision to this model… send again when it finishes.' : 'This model can’t see images yet. Press “Add vision” at the top (a one-time download), then send again.')
+        : 'This model can’t see images. Pick a model marked “Sees images”.');
       return;
     }
 
@@ -241,6 +279,9 @@ export default function ChatPage() {
                         tokens_generated: data.tokens_generated,
                         time_ms: data.time_ms,
                         tokens_per_sec: data.tokens_per_sec,
+                        prompt_tokens: data.prompt_tokens,
+                        ttft_ms: data.ttft_ms,
+                        load_ms: data.load_ms,
                       },
                     };
                   }
@@ -308,7 +349,8 @@ export default function ChatPage() {
   return (
     <>
       <Header title="Chat" subtitle="Talk to your model" />
-      <div className="flex flex-col h-[calc(100dvh-3.5rem)] md:h-[calc(100dvh-4rem)]">
+      <ChatTabs />
+      <div className="flex flex-col h-[calc(100dvh-7rem)] md:h-[calc(100dvh-7.5rem)]">
         {/* Top bar with gradient accent */}
         <div className="relative border-b border-white/[0.04]">
           <div className="nexus-gradient absolute inset-x-0 top-0 h-px overflow-hidden" />
@@ -374,7 +416,14 @@ export default function ChatPage() {
                   {modelInfo.method}
                 </Badge>
                 {modelInfo.isVLM && (
-                  <Badge className="bg-violet-500/15 text-violet-400 border-violet-500/30 text-[10px]">VLM</Badge>
+                  <Badge className="bg-violet-500/15 text-violet-400 border-violet-500/30 text-[10px]" title="You can attach a picture and ask about it">Sees images</Badge>
+                )}
+                {!modelInfo.isVLM && modelInfo.canAddVision && (
+                  <Button size="sm" variant="outline" className="h-7 text-[11px] border-violet-500/30 text-violet-300" disabled={!!visionJob}
+                    title="Downloads this model's vision add-on (a few hundred MB, once) so it can look at pictures"
+                    onClick={() => addVision(modelInfo.file)}>
+                    {visionJob ? `Adding vision… ${Math.round(visionJob.pct * 100)}%` : 'Add vision'}
+                  </Button>
                 )}
                 <Badge variant="outline">
                   <HardDrive className="h-3 w-3 mr-1" />
@@ -507,14 +556,14 @@ export default function ChatPage() {
                             )}
 
                             {/* Response text */}
-                            <p className="text-sm text-foreground/90 leading-relaxed whitespace-pre-wrap">
-                              {response}
+                            <div className="text-sm text-foreground/90">
+                              <Markdown>{response}</Markdown>
                               {streaming && isLastMsg && (
                                 <span className="inline-flex items-center ml-1 align-middle">
                                   <span className="h-2 w-2 rounded-full bg-primary animate-pulse" />
                                 </span>
                               )}
-                            </p>
+                            </div>
                           </>
                         );
                       })()}
@@ -530,10 +579,16 @@ export default function ChatPage() {
                             <Clock className="h-3 w-3" />
                             {(msg.metrics.time_ms / 1000).toFixed(1)}s
                           </Badge>
-                          <Badge variant="outline" className="text-[10px] gap-1">
+                          <Badge variant="outline" className="text-[10px] gap-1" title="Writing speed: answer tokens per second (reading the question is not counted)">
                             <Zap className="h-3 w-3" />
                             {msg.metrics.tokens_per_sec} tok/s
                           </Badge>
+                          {typeof msg.metrics.ttft_ms === 'number' && msg.metrics.ttft_ms > 0 && (
+                            <Badge variant="outline" className="text-[10px] gap-1"
+                              title={`Time until the first word appeared. Read ${msg.metrics.prompt_tokens ?? 0} prompt tokens${msg.metrics.load_ms ? `; starting the model took ${(msg.metrics.load_ms / 1000).toFixed(1)}s` : ''}.`}>
+                              first word {(msg.metrics.ttft_ms / 1000).toFixed(1)}s
+                            </Badge>
+                          )}
                         </div>
                       )}
                     </>
@@ -605,6 +660,9 @@ export default function ChatPage() {
                       const reader = new FileReader();
                       reader.onload = () => setImagePreview(reader.result as string);
                       reader.readAsDataURL(file);
+                      // Pictures go to the model as pictures: fetch the vision add-on automatically when it is missing.
+                      const mi = getSelectedModelInfo();
+                      if (mi && !mi.isVLM && mi.canAddVision && !visionJob) void addVision(mi.file);
                     }
                     e.target.value = '';
                   }}

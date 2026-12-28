@@ -19,13 +19,14 @@ final class ModelsViewModel {
                 // Try authenticated mobile endpoint first, fallback to public
                 do {
                     mobileModels = try await appState.apiClient.fetchMobileModels(
-                        serverUrl: appState.serverUrl
+                        serverUrl: appState.serverUrl, deviceId: appState.deviceId
                     )
+                    mobileModels.sort { ($0.recommendation?.rank ?? 1) < ($1.recommendation?.rank ?? 1) }
                     appState.addLog("Loaded \(mobileModels.count) mobile models")
                 } catch {
                     appState.addLog("Mobile models endpoint failed, trying public endpoint...")
                     let allModels = try await appState.apiClient.fetchServerModels(
-                        serverUrl: appState.serverUrl
+                        serverUrl: appState.serverUrl, deviceId: appState.deviceId
                     )
                     // Convert server models to mobile models (GGUF only)
                     mobileModels = allModels
@@ -44,15 +45,17 @@ final class ModelsViewModel {
                                 method: model.method,
                                 downloadUrl: "/api/quantization/download?file=\(model.file)",
                                 recommendedRamGB: max(1, Int(Double(model.sizeMB) * 1.2 / 1024)),
-                                mobileCompatible: model.sizeMB < 4096
+                                mobileCompatible: model.sizeMB < 4096,
+                                recommendation: model.recommendation
                             )
                         }
                     appState.addLog("Loaded \(mobileModels.count) mobile-compatible models via public endpoint")
                 }
             case .server:
                 serverModels = try await appState.apiClient.fetchServerModels(
-                    serverUrl: appState.serverUrl
+                    serverUrl: appState.serverUrl, deviceId: appState.deviceId
                 )
+                serverModels.sort { ($0.recommendation?.rank ?? 1) < ($1.recommendation?.rank ?? 1) }
                 appState.addLog("Loaded \(serverModels.count) server models")
             }
         } catch {

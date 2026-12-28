@@ -4,27 +4,15 @@ import path from 'path';
 import fs from 'fs';
 import os from 'os';
 import { getUserFromRequest } from '@/lib/auth';
+import { resolveInside } from '@/lib/safe-path';
+import { streamServerChat, ChatError, type ChatMsg } from '@/lib/server-chat';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
 
-interface ChatMessage {
-  role: 'user' | 'assistant' | 'system';
-  content: string;
-}
-
-function formatChatML(messages: ChatMessage[]): string {
-  let prompt = '';
-  for (const msg of messages) {
-    prompt += `<|im_start|>${msg.role}\n${msg.content}<|im_end|>\n`;
-  }
-  prompt += '<|im_start|>assistant\n';
-  return prompt;
-}
-
 export async function POST(req: NextRequest) {
   const body = await req.json();
-  const { model, method, messages, maxTokens = 512, image } = body;
+  const { model, method, messages, maxTokens = 512, image, temperature } = body;
 
   if (!model || !method || !messages || !Array.isArray(messages)) {
     return new Response(
@@ -50,27 +38,29 @@ export async function POST(req: NextRequest) {
 
   const isGGUF = methodUpper === 'GGUF';
 
-  // Reject image attachment for non-VLM methods
-  if (image && isGGUF) {
-    return new Response(
-      JSON.stringify({ error: 'Image input is not supported with GGUF models. Use an FP16/VLM model for vision tasks.' }),
-      { status: 400 }
-    );
-  }
-  if (image && !['FP16', 'VLM'].includes(methodUpper)) {
+  // GGUF models see images through a vision projector (checked in streamServerChat); other formats need FP16/VLM.
+  if (image && !isGGUF && !['FP16', 'VLM'].includes(methodUpper)) {
     return new Response(
       JSON.stringify({ error: `Image input is not supported with ${methodUpper} models. Use an FP16/VLM model for vision tasks.` }),
       { status: 400 }
     );
   }
 
-  // Resolve model path: check user-specific dir first, then legacy root (admin only)
-  const isAdmin = user?.role === 'admin';
+  // Resolve model path: the caller's own folder first, then the shared root folder. The model list
+  // (/api/chat/models) shows shared models to every signed-in user, so chat must accept them too — before,
+  // only admins could, and phones (device tokens carry no admin role) got "Model file not found".
+  if (!user) {
+    return new Response(JSON.stringify({ error: 'Please sign in again.' }), { status: 401 });
+  }
   const userOutputDir = path.resolve(projectRoot, 'output', userId);
   const rootOutputDir = path.resolve(projectRoot, 'output');
-  let modelPath = path.join(userOutputDir, model);
-  if (!fs.existsSync(modelPath) && isAdmin) {
-    modelPath = path.join(rootOutputDir, model);
+  // `model` is client-supplied: it must stay inside the output folders (no "..", no absolute paths).
+  let modelPath = resolveInside(userOutputDir, model) ?? '';
+  if (!modelPath || !fs.existsSync(modelPath)) {
+    modelPath = resolveInside(rootOutputDir, model) ?? modelPath;
+  }
+  if (!modelPath) {
+    return new Response(JSON.stringify({ error: 'Invalid model name' }), { status: 400 });
   }
 
   if (isGGUF) {
@@ -90,6 +80,30 @@ export async function POST(req: NextRequest) {
   }
 
   const encoder = new TextEncoder();
+
+  if (isGGUF) {
+    const ggufStream = new ReadableStream({
+      async start(controller) {
+        let closed = false;
+        const send = (event: string, data: unknown) => {
+          if (closed) return;
+          try { controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)); } catch { closed = true; }
+        };
+        try {
+          await streamServerChat({ modelPath, messages: messages as ChatMsg[], image, maxTokens, temperature: typeof temperature === 'number' ? temperature : undefined, signal: req.signal, send });
+        } catch (e) {
+          if (!req.signal.aborted) send('error', { message: e instanceof ChatError || e instanceof Error ? e.message : String(e) });
+        }
+        if (!closed) {
+          try { controller.enqueue(encoder.encode('event: done\ndata: {}\n\n')); controller.close(); } catch { /* closed */ }
+        }
+      },
+    });
+    return new Response(ggufStream, {
+      headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' },
+    });
+  }
+
   const stream = new ReadableStream({
     start(controller) {
       let closed = false;
@@ -118,23 +132,7 @@ export async function POST(req: NextRequest) {
 
       let proc;
 
-      if (isGGUF) {
-        // GGUF: format messages into ChatML, spawn infer_gguf.py
-        const chatMLPrompt = formatChatML(messages as ChatMessage[]);
-        const scriptPath = path.join(scriptsDir, 'infer_gguf.py');
-
-        const env = {
-          ...process.env,
-          PATH: `${process.env.HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin:${process.env.PATH}`,
-        };
-
-        proc = spawn('python3', [
-          scriptPath,
-          '--model', modelPath,
-          '--prompt', chatMLPrompt,
-          '--max-tokens', String(maxTokens),
-        ], { env, cwd: projectRoot });
-      } else if (image && (methodUpper === 'FP16' || methodUpper === 'VLM')) {
+      if (image && (methodUpper === 'FP16' || methodUpper === 'VLM')) {
         // VLM inference with image input
         const scriptPath = path.join(scriptsDir, 'infer_vlm.py');
         const venvDir = path.join(projectRoot, 'venvs', 'awq');

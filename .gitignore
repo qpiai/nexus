@@ -81,6 +81,18 @@ yarn-error.log*
 .vercel
 .swc/
 
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+*.log
+
+# Mobile / desktop build outputs
+.gradle/
+local.properties
+xcuserdata/
+DerivedData/
+
 # Binary downloads
 *.AppImage
 *.tar.gz

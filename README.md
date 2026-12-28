@@ -4,6 +4,7 @@
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Hugging Face](https://img.shields.io/badge/🤗-Hugging_Face-yellow)](https://huggingface.co/qpiai)
+[![arXiv](https://img.shields.io/badge/arXiv-2611.36245-b31b1b.svg)](https://arxiv.org/abs/2611.36245)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-3776AB.svg?logo=python&logoColor=white)](https://www.python.org/)
 [![Docker Ready](https://img.shields.io/badge/docker-ready-2496ED.svg?logo=docker&logoColor=white)](https://www.docker.com/)
 
@@ -14,6 +15,8 @@
 ▶ **[Watch with audio](https://github.com/user-attachments/assets/5764c7d7-16fb-47d2-9a73-6bb041757f4e)** (1 min · 720p)
 
 ---
+
+📄 **Paper:** [Nexus: Empowering Every Device with Safe On-Device AI](https://arxiv.org/abs/2611.36245)
 
 ## 🎯 Our Mission
 
@@ -37,12 +40,12 @@ If you've used Ollama for inference or Unsloth for training, Nexus is the glue p
 
 ```bash
 git clone https://github.com/qpiai/nexus.git && cd nexus
-cp .env.example .env             # add at least LLM_API_KEY
+cp .env.example .env             # add one LLM provider key (see Configuration)
 docker compose up -d             # default: GGUF venv, ~1 GB, 2-3 min first run
 open http://localhost:7777
 ```
 
-**Default login:** `admin` / `qpiai-nexus` (change on first login → Profile → Change Password).
+**First login:** user `admin`. Set `ADMIN_PASSWORD` in `.env` beforehand, or read the generated password from the first-run server log (`docker compose logs`). Change it under Profile → Change Password. Sign-up is disabled by default (`ALLOW_SIGNUP=true` enables it); set `AUTH_SECRET` (`openssl rand -hex 32`) when running outside Docker.
 
 <details>
 <summary>Other setup options</summary>
@@ -55,7 +58,7 @@ docker compose logs -f                       # tail logs
 docker compose down -v                       # reset (wipes models, venvs, users)
 ```
 
-**Local dev (no Docker):**
+**Local dev (no Docker, needs Node.js 22+ and Python 3.10+):**
 ```bash
 cd llm-integration-platform && npm install
 cp .env.example .env.local
@@ -79,9 +82,15 @@ Pick a model, pick a target device — Nexus handles the rest. Each backend runs
 | **MLX** | 2 · 3 · 4 · 5 · 6 · 8 | Apple Silicon | macOS / iOS on-device |
 | **FP16** | 16 | GPU | Unquantized baseline |
 
-**Model catalog** — 35 supported models out of the box: LLaMA 3.1/3.2/3.3, Qwen 2.5/3/3.5, Mistral, Phi-3/4, Gemma 2/3/3n, DeepSeek-R1, SmolLM 2/3, LFM, plus 4 VLMs (Qwen 2.5 VL, SmolVLM, Gemma 3 Vision). Any HuggingFace repo ID works too.
+**Model catalog** — built-in models include LLaMA 3.1/3.2/3.3, Qwen 2.5/3/3.5, Mistral, Phi-3/4, Gemma 2/3/3n, DeepSeek-R1, SmolLM 2/3, LFM, plus 4 VLMs (Qwen 2.5 VL, SmolVLM, Gemma 3 Vision). Any HuggingFace repo ID works too.
 
 **How the flow runs:** describe your device → the 4-agent pipeline (research → reasoning → critic → orchestrator) recommends backend + bit-width → you click Run → SSE-streamed progress → quantized model lands in your downloads.
+
+---
+
+## 🔌 Use your models from any app
+
+Nexus exposes an OpenAI-compatible API. Create a key in the web app, then point any OpenAI SDK at `https://<your-nexus>/v1`. Design notes: [API gateway](llm-integration-platform/docs/api-gateway-plan.md).
 
 ---
 
@@ -146,9 +155,9 @@ Every device gets a first-class client. All talk to the web platform over REST +
 | Platform | Stack | On-device inference | Build |
 |---|---|---|---|
 | **Web / Backend** | Next.js 14 · Python · llama.cpp | — | `cd llm-integration-platform && npm run dev` |
-| **iOS / macOS** — `nexus-ios/` | Swift 6 · [mlx-swift-lm](https://github.com/ml-explore/mlx-swift-lm) | MLX on Apple Silicon | `open nexus-ios/Package.swift` in Xcode |
+| **iOS / macOS** — `nexus-ios/` | Swift 6 · [mlx-swift-lm](https://github.com/ml-explore/mlx-swift-lm) | MLX on Apple Silicon | `cd nexus-ios && xcodegen generate`, then open in Xcode |
 | **Android** — `nexus-android-v7/` | Kotlin · llama.cpp JNI · TFLite | LLMs + YOLO vision | `./gradlew assembleDebug` |
-| **Desktop** — `nexus-desktop-v2/` | Electron · node-llama-cpp | CPU / GPU | `cd nexus-desktop-v2 && npm start` |
+| **Desktop** — `nexus-desktop-v2/` | Electron · llama.cpp `llama-server` | CPU / GPU | `cd nexus-desktop-v2 && npm install && npm run update-llama-cpp -- b11972 && npm start` |
 | **Flutter** — `nexus_mobile/` | Flutter · Riverpod · Hive | Remote (REST) | `flutter pub get && flutter build apk` |
 
 ---
@@ -156,23 +165,23 @@ Every device gets a first-class client. All talk to the web platform over REST +
 ## ⚙️ Configuration
 
 <details>
-<summary><b>LLM provider — pick any (Gemini, OpenAI, Anthropic, or any OpenAI-compatible endpoint)</b></summary>
+<summary><b>LLM providers — automatic fallback across Gemini, Groq, OpenRouter, or any OpenAI-compatible endpoint</b></summary>
 
-Four env vars in `.env` switch providers — no code changes. The agent pipeline is built on the [Vercel AI SDK](https://sdk.vercel.ai/).
+Set a key for each provider you want; they are tried in `LLM_CHAIN` order and a provider without a key is skipped. If one times out, is rate limited, or errors, the next is used automatically (a failing provider is skipped for a short cooldown; rate-limit hints are honoured). The agent pipeline is built on the [Vercel AI SDK](https://sdk.vercel.ai/).
 
 ```bash
-LLM_PROVIDER=google                          # google | openai | anthropic | openai-compatible
-LLM_MODEL=gemini-3.1-flash-lite-preview      # any model the provider accepts
-LLM_API_KEY=...                              # required
-LLM_API_BASE=                                # only for openai-compatible
+LLM_CHAIN=google,groq,openrouter,custom
+
+GOOGLE_API_KEY=...                           # default model: gemini-3.5-flash-lite
+GROQ_API_KEY=...                             # default: qwen/qwen3.8-27b  (list several models, comma-separated)
+OPENROUTER_API_KEY=...                       # default: google/gemini-3.5-flash-lite
+
+# `custom` = any single provider (e.g. a local server) — the original LLM_* settings:
+LLM_PROVIDER=openai-compatible               # google | openai | anthropic | openai-compatible
+LLM_MODEL=...  LLM_API_KEY=...  LLM_API_BASE=...
 ```
 
-| Provider | `LLM_PROVIDER` | Example model |
-|---|---|---|
-| Google Gemini | `google` | `gemini-3.1-flash-lite-preview`, `gemini-flash-latest` |
-| OpenAI | `openai` | `gpt-4o-mini`, `gpt-4o`, `o1-mini` |
-| Anthropic Claude | `anthropic` | `claude-sonnet-4-5`, `claude-haiku-4-5` |
-| Anything OpenAI-compatible | `openai-compatible` + `LLM_API_BASE` | LiteLLM, OpenRouter, Ollama, vLLM, TGI, LocalAI |
+Without `LLM_CHAIN`, only the `custom` provider is used. Check provider health at `GET /api/llm/status` (add `?probe=1`, admin only, to ping each one). Keys are never returned.
 
 </details>
 
@@ -187,7 +196,11 @@ LLM_API_BASE=                                # only for openai-compatible
 | `SETUP_VENVS` | Which Python venvs to install (`gguf` / `gguf,awq` / `all` / empty) | Optional |
 | `PORT` | Web server port (default `7777`) | Optional |
 
-Only `LLM_API_KEY` is required. Everything else is opt-in.
+| `AUTH_SECRET` | Signs login sessions (`openssl rand -hex 32`) | Required outside Docker |
+| `ADMIN_PASSWORD` | Initial admin password (otherwise generated and logged once) | Optional |
+| `ALLOW_SIGNUP` | Public self-registration (default `false`) | Optional |
+
+The agent features need at least one LLM provider (a cloud key or a local server).
 
 </details>
 
@@ -211,9 +224,23 @@ Nexus stands on the shoulders of giants. Grateful to [llama.cpp](https://github.
 
 ---
 
+## 📁 Repository layout
+
+| Path | What it is |
+|---|---|
+| `llm-integration-platform/` | Web platform (Next.js): model selection, quantization, agents, chat, deploy |
+| `nexus-desktop-v2/` | Desktop app (Electron); runs a `llama-server` fetched into `bin/` |
+| `nexus_mobile/` | Flutter mobile app (Android / iOS) |
+| `nexus-android-v7/` | Native Android app |
+| `nexus-ios/` | Native iOS app (SwiftUI, `project.yml`) |
+| `docker-compose.yml`, `Dockerfile`, `docker-entrypoint.sh` | Container deployment |
+
+Each sub-project has its own README with setup details. Secrets go in `.env` (ignored by git); start from `.env.example`.
+
 ## 🤝 Contributing · ⭐ Star · 📜 License
 
 Fork, build, PR — see [CONTRIBUTING.md](CONTRIBUTING.md). Docs fixes count too.
+What changed lately: [CHANGELOG.md](CHANGELOG.md). Found a vulnerability? See [SECURITY.md](SECURITY.md).
 If Nexus helps you, a ⭐ helps us reach more people who could benefit.
 Check out our other projects at **[github.com/qpiai](https://github.com/qpiai)**.
 

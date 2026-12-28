@@ -6,17 +6,42 @@ import 'package:hive/hive.dart';
 
 enum InferenceStatus { idle, loading, running, error }
 
+/// verdict: best | safe | tight | too_big
+class ModelRecommendation {
+  final String verdict;
+  final String label;
+  final String reason;
+  /// 1 = best pick, 2-3 = alternatives; null for the rest.
+  final int? pick;
+
+  const ModelRecommendation({required this.verdict, required this.label, required this.reason, this.pick});
+
+  factory ModelRecommendation.fromJson(Map<String, dynamic> json) => ModelRecommendation(
+        verdict: (json['verdict'] ?? 'safe') as String,
+        label: (json['label'] ?? '') as String,
+        reason: (json['reason'] ?? '') as String,
+        pick: json['pick'] is int ? json['pick'] as int : null,
+      );
+
+  bool get isBest => verdict == 'best';
+  /// Sort key: the pick, then models that fit, then tight, then too big.
+  int get rank => (pick ?? 9) * 10 + (const {'best': 0, 'safe': 1, 'tight': 2}[verdict] ?? 3);
+}
+
 class ServerModel {
   final String name;
   final String file;
   final String method;
   final int sizeMB;
+  /// The server's safety-checked verdict for this device (null if the server has no profile yet).
+  final ModelRecommendation? recommendation;
 
   const ServerModel({
     required this.name,
     required this.file,
     required this.method,
     required this.sizeMB,
+    this.recommendation,
   });
 
   factory ServerModel.fromJson(Map<String, dynamic> json) {
@@ -25,6 +50,9 @@ class ServerModel {
       file: json['file'] as String,
       method: json['method'] as String,
       sizeMB: json['sizeMB'] as int,
+      recommendation: json['recommendation'] is Map<String, dynamic>
+          ? ModelRecommendation.fromJson(json['recommendation'] as Map<String, dynamic>)
+          : null,
     );
   }
 
@@ -65,12 +93,18 @@ class InferenceService {
   /// Fetch available models from the Nexus server
   Future<List<ServerModel>> fetchModels() async {
     try {
-      final url = '$_serverUrl/api/chat/models';
-      final res = await http.get(Uri.parse(url)).timeout(const Duration(seconds: 10));
+      final box = Hive.box('settings');
+      final deviceId = box.get('deviceId') as String?;
+      final token = box.get('authToken') as String?;
+      final url = '$_serverUrl/api/chat/models${deviceId != null ? '?deviceId=${Uri.encodeQueryComponent(deviceId)}' : ''}';
+      final res = await http
+          .get(Uri.parse(url), headers: token != null ? {'Authorization': 'Bearer $token'} : {})
+          .timeout(const Duration(seconds: 10));
       if (res.statusCode == 200) {
         final data = json.decode(res.body);
         final list = (data['models'] as List?) ?? [];
-        _models = list.map((m) => ServerModel.fromJson(m)).toList();
+        _models = list.map((m) => ServerModel.fromJson(m)).toList()
+          ..sort((a, b) => (a.recommendation?.rank ?? 1).compareTo(b.recommendation?.rank ?? 1));
         return _models;
       }
     } catch (_) {

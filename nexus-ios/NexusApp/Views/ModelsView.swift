@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct ModelsView: View {
+    /// Only the server's top picks are shown until the person asks for every model.
+    @State private var showAllModels = false
     @Environment(AppState.self) private var appState
     @State private var viewModel = ModelsViewModel()
     @State private var appeared = false
@@ -11,6 +13,17 @@ struct ModelsView: View {
                 VStack(spacing: 14) {
                     if !appState.connectionState.isConnected {
                         notConnectedBanner
+                    }
+
+                    if let update = appState.availableUpdate {
+                        HStack(spacing: 8) {
+                            Image(systemName: "arrow.down.circle.fill").foregroundStyle(NexusTheme.accent)
+                            Text("Nexus \(update.version) is available\(update.llamaCpp.map { " (llama.cpp \($0))" } ?? ""). Newer models such as Gemma 4 need it; update from TestFlight or ask your administrator.")
+                                .font(.system(size: 12))
+                                .foregroundStyle(NexusTheme.textSecondary)
+                        }
+                        .padding(12)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(NexusTheme.accent.opacity(0.1)))
                     }
 
                     if viewModel.isLoading {
@@ -168,26 +181,46 @@ struct ModelsView: View {
             if viewModel.mobileModels.isEmpty {
                 emptyState
             } else {
-                ForEach(Array(viewModel.mobileModels.enumerated()), id: \.element.id) { index, model in
+                ForEach(Array(visible(viewModel.mobileModels, pick: { $0.recommendation?.pick }).enumerated()), id: \.element.id) { index, model in
                     mobileModelCard(model)
                         .transition(.asymmetric(
                             insertion: .opacity.combined(with: .move(edge: .trailing)),
                             removal: .opacity
                         ))
                 }
+                showAllToggle(total: viewModel.mobileModels.count, picks: viewModel.mobileModels.filter { $0.recommendation?.pick != nil }.count)
             }
         case .server:
             if viewModel.serverModels.isEmpty {
                 emptyState
             } else {
-                ForEach(Array(viewModel.serverModels.enumerated()), id: \.element.id) { index, model in
+                ForEach(Array(visible(viewModel.serverModels, pick: { $0.recommendation?.pick }).enumerated()), id: \.element.id) { index, model in
                     serverModelCard(model)
                         .transition(.asymmetric(
                             insertion: .opacity.combined(with: .move(edge: .trailing)),
                             removal: .opacity
                         ))
                 }
+                showAllToggle(total: viewModel.serverModels.count, picks: viewModel.serverModels.filter { $0.recommendation?.pick != nil }.count)
             }
+        }
+    }
+
+    private func visible<T>(_ items: [T], pick: (T) -> Int?) -> [T] {
+        let hasPicks = items.contains { pick($0) != nil }
+        return hasPicks && !showAllModels ? items.filter { pick($0) != nil } : items
+    }
+
+    @ViewBuilder
+    private func showAllToggle(total: Int, picks: Int) -> some View {
+        if picks > 0 && total > picks {
+            Button(showAllModels ? "Show only the top picks" : "Show all models (\(total - picks) more)") {
+                withAnimation { showAllModels.toggle() }
+            }
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(NexusTheme.textSecondary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
         }
     }
 
@@ -262,6 +295,8 @@ struct ModelsView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(NexusTheme.textTertiary)
                     }
+
+                    RecommendationBadge(recommendation: model.recommendation)
                 }
 
                 Spacer()
@@ -363,7 +398,8 @@ struct ModelsView: View {
                 }
             }
         }
-        .nexusCard(glow: isSelected ? NexusTheme.accent : nil)
+        .nexusCard(glow: isSelected ? NexusTheme.accent : (model.recommendation?.isBest == true ? NexusTheme.accent : nil))
+        .opacity(model.recommendation?.verdict == "too_big" ? 0.6 : 1)
     }
 
     // MARK: - Server Model Card
@@ -399,6 +435,8 @@ struct ModelsView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(NexusTheme.textTertiary)
                 }
+
+                RecommendationBadge(recommendation: model.recommendation)
             }
 
             Spacer()
@@ -425,6 +463,36 @@ struct ModelsView: View {
                 )
             }
         }
-        .nexusCard(glow: isSelected ? NexusTheme.accent : nil)
+        .nexusCard(glow: isSelected ? NexusTheme.accent : (model.recommendation?.isBest == true ? NexusTheme.accent : nil))
+        .opacity(model.recommendation?.verdict == "too_big" ? 0.6 : 1)
+    }
+}
+
+/// Pill + one-line reason for the server's recommendation. The pick is filled and starred.
+struct RecommendationBadge: View {
+    let recommendation: Recommendation?
+
+    var body: some View {
+        if let rec = recommendation {
+            VStack(alignment: .leading, spacing: 2) {
+                Text((rec.isBest ? "\u{2605} " : "") + rec.label)
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(rec.isBest ? Color.black : color(rec))
+                    .padding(.horizontal, 8).padding(.vertical, 2)
+                    .background(Capsule().fill(rec.isBest ? NexusTheme.accent : color(rec).opacity(0.15)))
+                Text(rec.reason)
+                    .font(.system(size: 10))
+                    .foregroundStyle(NexusTheme.textTertiary)
+                    .lineLimit(2)
+            }
+        }
+    }
+
+    private func color(_ rec: Recommendation) -> Color {
+        switch rec.verdict {
+        case "best", "safe": return NexusTheme.accent
+        case "tight": return .orange
+        default: return .red
+        }
     }
 }

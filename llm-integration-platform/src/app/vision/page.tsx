@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
+import { ChatTabs } from '@/components/section-tabs';
 import { Header } from '@/components/header';
 import { Card, CardContent } from '@/components/ui/card';
 import { Bot, Brain, Layers, Eye, FolderOpen, Cpu, BarChart3 } from 'lucide-react';
@@ -38,6 +39,7 @@ export default function VisionPage() {
   return (
     <>
       <Header title="Vision" subtitle="AI-guided YOLO object detection & segmentation" />
+      <ChatTabs />
       <div className="px-4 py-6 md:px-6 md:py-8 lg:px-8 space-y-6 md:space-y-8 page-container">
 
         {/* Tab Navigation */}

@@ -382,7 +382,7 @@ class VisionActivity : AppCompatActivity() {
 
         scroll.addView(content)
         root.addView(scroll)
-        setContentView(root)
+        setContentView(root); com.nexus.v7.core.Ui.insets(this, root)
     }
 
     // ── Task & Mode Toggles ──

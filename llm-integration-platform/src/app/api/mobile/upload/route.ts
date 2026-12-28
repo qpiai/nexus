@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
 import { getUserFromRequest } from '@/lib/auth';
+import { markDevicesDirty } from '@/lib/device-store';
 
 export const dynamic = 'force-dynamic';
 
@@ -61,6 +62,7 @@ export async function POST(req: NextRequest) {
     sizeMB = Math.round(sizeMB / (1024 * 1024));
   }
 
+  markDevicesDirty();
   // Update device registry
   if (!device.deployedModels.includes(model)) {
     device.deployedModels.push(model);

@@ -2,6 +2,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { addDeviceMetrics, checkThresholds, DEFAULT_THRESHOLDS } from '@/lib/telemetry';
 import type { MetricPoint } from '@/lib/telemetry';
 import { getUserFromRequest } from '@/lib/auth';
+import { updateFor } from '@/lib/releases';
+import { drainPendingJobs, getJob, sanitizeResult, summarize, unackedJobPayloads } from '@/lib/device-jobs';
+import { applyLiveValues, type DeviceProfile } from '@/lib/device-profile';
+import { recordObservation, deviceClass, classifyFailure } from '@/lib/scout/observed';
+import type { DeviceJob } from '@/lib/device-jobs';
+import { markDevicesDirty } from '@/lib/device-store';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,6 +20,7 @@ interface DeviceRegistration {
   name: string;
   status: string;
   lastSeen: number;
+  profile?: DeviceProfile;
   metrics?: {
     cpuUsage: number;
     memoryUsage: number;
@@ -39,7 +46,7 @@ interface DeviceRegistration {
 }
 
 // Offline detection timeout (60 seconds)
-const OFFLINE_TIMEOUT_MS = 60000;
+const OFFLINE_TIMEOUT_MS = 180000; // phones that are idle report about once a minute (the OS slows background apps)
 
 // Global map of device SSE send functions for pushing events from other routes
 type SSESendFn = (event: string, data: unknown) => void;
@@ -122,6 +129,8 @@ export async function GET(req: NextRequest) {
         dev.status = 'online';
       }
 
+      // Padding defeats proxies that hold back the first small chunks of a stream.
+      try { controller.enqueue(encoder.encode(`: ${' '.repeat(2048)}\n\n`)); } catch { closed = true; }
       send('connected', { deviceId, timestamp: Date.now() });
 
       // Register send function so other routes can push events to this device
@@ -136,6 +145,9 @@ export async function GET(req: NextRequest) {
         pendingDeploys.delete(deviceId);
       }
 
+      // Drain jobs queued while the device was offline
+      drainPendingJobs(deviceId, send);
+
       // Send heartbeat every 30s and check offline status
       const heartbeat = setInterval(() => {
         if (closed) {
@@ -143,7 +155,9 @@ export async function GET(req: NextRequest) {
           deviceSSE.delete(deviceId);
           // Mark offline when heartbeat detects closed connection
           const d = deviceRegistry!.get(deviceId);
-          if (d && d.status !== 'offline') {
+          // A dropped event stream is not "offline": phones behind tunnels poll instead. Only the silence
+          // timeout (no message for OFFLINE_TIMEOUT_MS) marks a device offline.
+          if (d && d.status !== 'offline' && Date.now() - d.lastSeen > OFFLINE_TIMEOUT_MS) {
             d.status = 'offline';
           }
           return;
@@ -153,13 +167,13 @@ export async function GET(req: NextRequest) {
         checkDeviceOfflineStatus(deviceRegistry!);
 
         send('heartbeat', { timestamp: Date.now() });
-      }, 30000);
+      }, 15000);
     },
     cancel() {
       deviceSSE.delete(deviceId);
       // Mark device offline when SSE connection drops
       const dev = deviceRegistry?.get(deviceId);
-      if (dev) {
+      if (dev && Date.now() - dev.lastSeen > OFFLINE_TIMEOUT_MS) {
         dev.status = 'offline';
       }
     },
@@ -168,10 +182,53 @@ export async function GET(req: NextRequest) {
   return new Response(stream, {
     headers: {
       'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
+      'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
     },
   });
+}
+
+const finiteOrUndef = (v: unknown, max: number) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= max ? Math.round(v * 100) / 100 : undefined);
+
+function sanitizeLoadPlan(p: Record<string, unknown>): DeviceJob['loadPlan'] {
+  const placement = typeof p.placement === 'string' && /^(gpu|partial_gpu|cpu|unified)$/.test(p.placement) ? p.placement : undefined;
+  return {
+    ctx: finiteOrUndef(p.ctx, 10_000_000), placement,
+    totalGB: finiteOrUndef(p.totalGB, 10_000), ramBudgetGB: finiteOrUndef(p.ramBudgetGB, 10_000),
+    vramBudgetGB: finiteOrUndef(p.vramBudgetGB, 10_000), headroomPct: finiteOrUndef(p.headroomPct, 100),
+  };
+}
+
+/** Phase 3: remember what happened so future recommendations use measurements, not estimates. */
+function recordJobObservation(job: DeviceJob, profile: DeviceProfile | undefined) {
+  try {
+    const s = job.summary;
+    const ok = job.status === 'done' && (s?.completed ?? 0) > 0;
+    recordObservation({
+      at: Date.now(),
+      userId: job.userId,
+      deviceId: job.deviceId,
+      deviceClass: profile ? deviceClass(profile) : 'unknown',
+      artifactKey: job.artifact!.key,
+      modelName: job.artifact!.modelName,
+      quant: job.artifact!.quant,
+      outcome: ok ? 'ok' : job.status === 'done' ? 'error' : classifyFailure(job.error),
+      reason: ok ? undefined : job.error,
+      tps: s?.avgTokensPerSec || undefined,
+      ttftMs: (() => { const t = job.results.map(r => r.timeToFirstTokenMs).filter((x): x is number => typeof x === 'number'); return t.length ? t.sort((a, b) => a - b)[Math.floor((t.length - 1) / 2)] : undefined; })(),
+      p50LatencyMs: s?.p50LatencyMs || undefined,
+      peakTemp: s?.maxTemperature || undefined,
+      throttleRatio: s?.throttleRatio,
+      passRate: s && s.passed !== undefined ? s.passed / Math.max(1, (s.passed ?? 0) + (s.failed ?? 0)) : undefined,
+      ctx: job.loadPlan?.ctx,
+      placement: job.loadPlan?.placement,
+      runtimeBuild: profile?.runtime?.build,
+      jobId: job.id,
+    });
+  } catch (e) {
+    console.error('[observed] could not record observation:', e instanceof Error ? e.message : e);
+  }
 }
 
 // POST endpoint for devices to send metrics/status updates
@@ -213,11 +270,18 @@ export async function POST(req: NextRequest) {
   }
 
   device.lastSeen = Date.now();
+  // Any message from a device means it is reachable (an explicit status_change below may say otherwise).
+  if (type !== 'status_change') device.status = 'online';
+  markDevicesDirty();
 
   // Check offline status for all devices
   checkDeviceOfflineStatus(deviceRegistry);
 
   if (type === 'metrics_update' && data) {
+    // A device that keeps posting is online even when its push stream is blocked (quick tunnels hold
+    // event streams back); jobs reach it through the reply below.
+    device.status = 'online'; device.lastSeen = Date.now();
+    if (device.profile) device.profile = applyLiveValues(device.profile, data as Record<string, unknown>);
     device.metrics = {
       cpuUsage: data.cpuUsage ?? 0,
       memoryUsage: data.memoryUsage ?? 0,
@@ -256,7 +320,8 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    return NextResponse.json({ ok: true, alerts });
+    // Re-deliver jobs the device never acknowledged (SSE can silently drop through proxies).
+    return NextResponse.json({ ok: true, alerts, jobs: unackedJobPayloads(deviceId), update: updateFor(device.profile?.os, device.profile?.appVersion) });
   } else if (type === 'inference_metrics' && data) {
     // Per-inference metrics from ChatActivity after each completion
     if (!device.inferenceHistory) {
@@ -308,6 +373,80 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true });
   } else if (type === 'status_change' && data?.status) {
     device.status = data.status;
+  } else if (type === 'job_status' && data?.jobId) {
+    const job = getJob(String(data.jobId));
+    if (!job || job.deviceId !== deviceId || job.userId !== user.userId) {
+      return NextResponse.json({ error: 'Job not found' }, { status: 404 });
+    }
+    if (job.status === 'cancelled') return NextResponse.json({ ok: true, cancelled: true });
+    const st = String(data.status);
+    if (data.loadPlan && typeof data.loadPlan === 'object') job.loadPlan = sanitizeLoadPlan(data.loadPlan as Record<string, unknown>);
+    if (data.progress && typeof data.progress === 'object') {
+      const pr = data.progress as Record<string, unknown>;
+      job.progress = {
+        phase: String(pr.phase ?? '').slice(0, 40),
+        pct: typeof pr.pct === 'number' && Number.isFinite(pr.pct) ? Math.max(0, Math.min(100, Math.round(pr.pct))) : undefined,
+        note: typeof pr.note === 'string' ? pr.note.slice(0, 160) : undefined,
+        at: Date.now(),
+      };
+      if (job.status === 'queued' || job.status === 'dispatched') job.status = 'dispatched';
+    }
+    if (st === 'running') {
+      job.status = 'running';
+      job.startedAt = job.startedAt ?? Date.now();
+    } else if (st === 'done' || st === 'failed') {
+      const firstFinish = job.status !== 'done' && job.status !== 'failed';
+      job.status = st;
+      job.finishedAt = Date.now();
+      if (data.error) job.error = String(data.error).slice(0, 500);
+      job.summary = summarize(job);
+      if (firstFinish && job.artifact) recordJobObservation(job, device.profile);
+    }
+    return NextResponse.json({ ok: true });
+  } else if (type === 'job_item' && data?.jobId && data?.result) {
+    const job = getJob(String(data.jobId));
+    if (!job || job.deviceId !== deviceId || job.userId !== user.userId) {
+      return NextResponse.json({ error: 'Job not found' }, { status: 404 });
+    }
+    if (job.status === 'cancelled') return NextResponse.json({ ok: true, cancelled: true });
+    if (job.results.length >= job.items.length) {
+      return NextResponse.json({ error: 'Too many results' }, { status: 400 });
+    }
+    const r = sanitizeResult(data.result as Record<string, unknown>);
+    job.results.push(r);
+    job.status = 'running';
+    job.summary = summarize(job);
+
+    // Feed the normal telemetry so charts/alerts include job runs
+    if (!device.inferenceHistory) device.inferenceHistory = [];
+    device.inferenceHistory.push({
+      timestamp: r.finishedAt,
+      tokensPerSec: r.tokensPerSec,
+      tokenCount: r.completionTokens,
+      elapsed: r.latencyMs / 1000,
+      memoryUsage: r.memoryUsage,
+      cpuUsage: r.cpuUsage,
+      model: job.model ?? device.metrics?.activeModel ?? '',
+      engineType: device.metrics?.engineType ?? 'unknown',
+      inferenceMode: `remote-${job.kind}`,
+    });
+    if (device.inferenceHistory.length > 50) device.inferenceHistory = device.inferenceHistory.slice(-50);
+
+    const point: MetricPoint = {
+      timestamp: r.finishedAt,
+      deploymentId: deviceId,
+      tokensPerSec: r.tokensPerSec,
+      latencyMs: r.latencyMs,
+      cpuUsage: r.cpuUsage,
+      memoryUsage: r.memoryUsage,
+      gpuUsage: 0,
+      gpuTemp: Math.max(r.temperature, r.gpuTemp ?? 0),
+      powerDraw: r.powerDraw ?? 0,
+      requestsPerMin: 0,
+    };
+    addDeviceMetrics(deviceId, point);
+    const alerts = checkThresholds(point, DEFAULT_THRESHOLDS, deviceId);
+    return NextResponse.json({ ok: true, alerts });
   }
 
   return NextResponse.json({ ok: true });

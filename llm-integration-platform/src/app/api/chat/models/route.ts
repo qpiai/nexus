@@ -2,6 +2,16 @@ import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
 import { getUserFromRequest } from '@/lib/auth';
+import { getOwnedDevice } from '@/lib/device-registry';
+import { recommendLocal } from '@/lib/local-recommend';
+import { visionInfo } from '@/lib/projectors';
+
+/** The requesting device: the device token's own id, or ?deviceId= for a device the user owns. */
+function requestDevice(req: NextRequest, user: { userId: string; deviceId?: string }) {
+  const q = new URL(req.url).searchParams.get('deviceId');
+  return getOwnedDevice(user.deviceId ?? q, user.userId);
+}
+
 
 export const dynamic = 'force-dynamic';
 
@@ -11,6 +21,10 @@ interface ModelInfo {
   method: 'GGUF' | 'AWQ' | 'GPTQ' | 'BitNet' | 'MLX' | 'Finetune' | 'FP16';
   sizeMB: number;
   isVLM?: boolean;
+  /** GGUF: images work now (vision projector downloaded). */
+  vision?: boolean;
+  /** GGUF: this model family has a vision add-on that can be downloaded. */
+  canAddVision?: boolean;
 }
 
 function scanOutputDir(outputDir: string, models: ModelInfo[]) {
@@ -37,9 +51,9 @@ function scanOutputDir(outputDir: string, models: ModelInfo[]) {
       } else {
         displayName = parts.join('-') + ' ' + quantPart;
       }
-      const lowerName = entry.name.toLowerCase();
-      const isVLM = lowerName.includes('-vl-') || lowerName.includes('-vl_') || lowerName.includes('vision') || lowerName.includes('vlm');
-      models.push({ name: displayName, file: entry.name, method: 'GGUF', sizeMB, ...(isVLM ? { isVLM: true } : {}) });
+      // A GGUF model sees images only when its vision projector (mmproj) is on the server.
+      const v = visionInfo(filePath);
+      models.push({ name: displayName, file: entry.name, method: 'GGUF', sizeMB, ...(v.vision ? { isVLM: true, vision: true } : {}), ...(v.canAddVision ? { canAddVision: true } : {}) });
     } else if (entry.isDirectory() && entry.name.endsWith('-fp16')) {
       const dirPath = path.join(outputDir, entry.name);
       const configPath = path.join(dirPath, 'config.json');
@@ -111,7 +125,10 @@ function scanOutputDir(outputDir: string, models: ModelInfo[]) {
 
 export async function GET(req: NextRequest) {
   const user = await getUserFromRequest(req);
-  const userId = user?.userId;
+  // The middleware only lets requests with a cryptographically valid token reach this route, so a
+  // token that resolves to no user was revoked (e.g. a revoked device) and must not read the list.
+  if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const userId = user.userId;
   const models: ModelInfo[] = [];
 
   // Scan user-specific output dir if authenticated
@@ -136,5 +153,14 @@ export async function GET(req: NextRequest) {
     return a.name.localeCompare(b.name);
   });
 
+  // Safety-checked recommendation for the requesting device (every client highlights it).
+  const dev = requestDevice(req, user);
+  if (dev?.profile) {
+    const recs = recommendLocal(models, dev.profile);
+    return NextResponse.json({
+      models: models.map((m) => ({ ...m, ...(recs.get(m.file) ? { recommendation: recs.get(m.file) } : {}) })),
+      device: { id: dev.id, name: dev.name },
+    });
+  }
   return NextResponse.json({ models });
 }

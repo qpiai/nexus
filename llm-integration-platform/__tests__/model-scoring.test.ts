@@ -268,9 +268,12 @@ describe('scoring functions', () => {
     expect(scoreSpeed(40, 'general')).toBe(100);
   });
 
-  it('scoreFit returns 100 for 50-80% utilization', () => {
+  it('scoreFit rewards headroom: 100 up to 60% utilization, less as memory fills', () => {
+    expect(scoreFit(5, 10)).toBe(100);
     expect(scoreFit(6, 10)).toBe(100);
-    expect(scoreFit(7, 10)).toBe(100);
+    expect(scoreFit(7, 10)).toBeCloseTo(85, 5);
+    expect(scoreFit(8.5, 10)).toBe(50);
+    expect(scoreFit(9.5, 10)).toBe(30);
   });
 
   it('scoreFit returns 0 when model exceeds available', () => {

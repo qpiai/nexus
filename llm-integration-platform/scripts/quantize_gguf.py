@@ -267,6 +267,16 @@ def main():
     build_dir = os.path.join(llama_cpp_dir, "build")
     quantize_bin = os.path.join(build_dir, "bin", "llama-quantize")
 
+    # Prefer the prebuilt llama-quantize that ships with the runtime (no compiler or cmake needed).
+    if not os.path.exists(quantize_bin):
+        _rt = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "runtime", "llama-cpp")
+        if os.path.isdir(_rt):
+            for _root, _dirs, _files in os.walk(_rt):
+                if "llama-quantize" in _files:
+                    quantize_bin = os.path.join(_root, "llama-quantize")
+                    emit("log", f"Using prebuilt llama-quantize: {quantize_bin}")
+                    break
+
     if not os.path.exists(quantize_bin):
         os.makedirs(build_dir, exist_ok=True)
 

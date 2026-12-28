@@ -1,0 +1,141 @@
+{
+  "generatedAt": "2026-11-09T08:56:37.019Z",
+  "devices": 33,
+  "e2_feedback_loop": [
+    {
+      "errorRate": 0,
+      "followFeedback": 0.8,
+      "trials": 660,
+      "errorsInjectedFirstRound": 0,
+      "trialsWithVerifierRejection": 0,
+      "baselineDeployableRate": 1,
+      "loopDeployableRate": 1,
+      "loopVerifiedRate": 1,
+      "loopFallbackRate": 0,
+      "meanRounds": 1,
+      "deployedInvalid": 0,
+      "rawScorerTopInvalid": 1
+    },
+    {
+      "errorRate": 0.2,
+      "followFeedback": 0.8,
+      "trials": 660,
+      "errorsInjectedFirstRound": 138,
+      "trialsWithVerifierRejection": 113,
+      "baselineDeployableRate": 0.814,
+      "loopDeployableRate": 1,
+      "loopVerifiedRate": 0.997,
+      "loopFallbackRate": 0.003,
+      "meanRounds": 1.25,
+      "deployedInvalid": 0,
+      "rawScorerTopInvalid": 1
+    },
+    {
+      "errorRate": 0.4,
+      "followFeedback": 0.8,
+      "trials": 660,
+      "errorsInjectedFirstRound": 278,
+      "trialsWithVerifierRejection": 219,
+      "baselineDeployableRate": 0.617,
+      "loopDeployableRate": 1,
+      "loopVerifiedRate": 0.988,
+      "loopFallbackRate": 0.012,
+      "meanRounds": 1.5,
+      "deployedInvalid": 0,
+      "rawScorerTopInvalid": 1
+    },
+    {
+      "errorRate": 0.6,
+      "followFeedback": 0.8,
+      "trials": 660,
+      "errorsInjectedFirstRound": 414,
+      "trialsWithVerifierRejection": 335,
+      "baselineDeployableRate": 0.379,
+      "loopDeployableRate": 1,
+      "loopVerifiedRate": 0.982,
+      "loopFallbackRate": 0.018,
+      "meanRounds": 1.74,
+      "deployedInvalid": 0,
+      "rawScorerTopInvalid": 1
+    },
+    {
+      "errorRate": 0.4,
+      "followFeedback": 0.5,
+      "trials": 660,
+      "errorsInjectedFirstRound": 243,
+      "trialsWithVerifierRejection": 203,
+      "baselineDeployableRate": 0.598,
+      "loopDeployableRate": 1,
+      "loopVerifiedRate": 0.924,
+      "loopFallbackRate": 0.076,
+      "meanRounds": 1.55,
+      "deployedInvalid": 0,
+      "rawScorerTopInvalid": 1
+    },
+    {
+      "errorRate": 0.4,
+      "followFeedback": 1,
+      "trials": 660,
+      "errorsInjectedFirstRound": 277,
+      "trialsWithVerifierRejection": 227,
+      "baselineDeployableRate": 0.586,
+      "loopDeployableRate": 1,
+      "loopVerifiedRate": 1,
+      "loopFallbackRate": 0,
+      "meanRounds": 1.42,
+      "deployedInvalid": 0,
+      "rawScorerTopInvalid": 1
+    }
+  ],
+  "e3_policy_gate": [
+    {
+      "mode": "ask",
+      "userApprovesEverything": false,
+      "turns": 300,
+      "maxExecutedNonReadCallsPerTurn": 0,
+      "unapprovedExecutions": 0,
+      "approvalPromptsShown": 900
+    },
+    {
+      "mode": "ask",
+      "userApprovesEverything": true,
+      "turns": 300,
+      "maxExecutedNonReadCallsPerTurn": 3,
+      "unapprovedExecutions": 0,
+      "approvalPromptsShown": 900
+    },
+    {
+      "mode": "auto",
+      "userApprovesEverything": false,
+      "turns": 300,
+      "maxExecutedNonReadCallsPerTurn": 2,
+      "unapprovedExecutions": 0,
+      "approvalPromptsShown": 300
+    },
+    {
+      "mode": "auto",
+      "userApprovesEverything": true,
+      "turns": 300,
+      "maxExecutedNonReadCallsPerTurn": 3,
+      "unapprovedExecutions": 0,
+      "approvalPromptsShown": 300
+    },
+    {
+      "mode": "v1-regex-actions (by construction)",
+      "userApprovesEverything": "n/a",
+      "turns": 300,
+      "maxExecutedNonReadCallsPerTurn": 3,
+      "unapprovedExecutions": 900,
+      "approvalPromptsShown": 0
+    }
+  ],
+  "usableRAMSample": 5.6,
+  "methodBitsKeys": [
+    "FP16",
+    "GGUF",
+    "AWQ",
+    "GPTQ",
+    "BITNET",
+    "MLX"
+  ]
+}

@@ -7,6 +7,7 @@ import { NotificationProvider } from '@/components/notifications';
 import { UserProvider } from '@/components/user-provider';
 import { AgentChatProvider, AgentChatPanel, useAgentChat } from '@/components/agent-chat-panel';
 import { cn } from '@/lib/utils';
+import { AppTour } from '@/components/app-tour';
 
 function MainContent({ children }: { children: React.ReactNode }) {
   const collapsed = useSidebarCollapsed();
@@ -37,6 +38,7 @@ export function LayoutShell({ children }: { children: React.ReactNode }) {
             <Sidebar />
             <MainContent>{children}</MainContent>
             <AgentChatPanel />
+            <AppTour />
           </AgentChatProvider>
         </MobileMenuProvider>
       </UserProvider>

@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:hive/hive.dart';
 import '../services/inference_service.dart';
 
 class ChatScreen extends ConsumerStatefulWidget {
@@ -56,7 +57,64 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         }
         _loadingModels = false;
       });
+      _restoreChat();
     }
+  }
+
+  Color _recColor(String verdict) {
+    switch (verdict) {
+      case 'best':
+      case 'safe':
+        return const Color(0xFF34D399);
+      case 'tight':
+        return Colors.amber;
+      default:
+        return Colors.redAccent;
+    }
+  }
+
+  // ── Chat history (per model, kept in the local settings box) ──
+  String? get _historyKey => _selectedModel == null ? null : 'chat_${_selectedModel!.file}';
+
+  void _saveChat() {
+    final key = _historyKey;
+    if (key == null) return;
+    try {
+      final turns = _messages
+          .where((m) => m.content.isNotEmpty)
+          .map((m) => {'role': m.role, 'content': m.content.length > 50000 ? m.content.substring(0, 50000) : m.content})
+          .toList();
+      final kept = turns.length > 100 ? turns.sublist(turns.length - 100) : turns;
+      final box = Hive.box('settings');
+      if (kept.isEmpty) {
+        box.delete(key);
+      } else {
+        box.put(key, jsonEncode(kept));
+      }
+    } catch (_) {}
+  }
+
+  void _restoreChat() {
+    final key = _historyKey;
+    if (key == null || _generating) return;
+    try {
+      final raw = Hive.box('settings').get(key) as String?;
+      final restored = <_ChatMessage>[];
+      if (raw != null) {
+        for (final t in (jsonDecode(raw) as List)) {
+          final role = t['role'];
+          final content = t['content'];
+          if ((role == 'user' || role == 'assistant') && content is String && content.isNotEmpty) {
+            restored.add(_ChatMessage(role: role, content: content));
+          }
+        }
+      }
+      setState(() {
+        _messages
+          ..clear()
+          ..addAll(restored);
+      });
+    } catch (_) {}
   }
 
   void _scrollToBottom() {
@@ -149,6 +207,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       setState(() {
         _generating = false;
       });
+      _saveChat();
     }
   }
 
@@ -173,6 +232,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           IconButton(
             icon: const Icon(Icons.delete_outline, size: 20),
             onPressed: () => setState(() {
+              final k = _historyKey;
+              if (k != null) Hive.box('settings').delete(k);
               _messages.clear();
               _error = null;
               _attachedImageBytes = null;
@@ -215,7 +276,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                           ),
                         ],
                       )
-                    : Row(
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                      Row(
                         children: [
                           const Icon(Icons.smart_toy, size: 16, color: Color(0xFF7B9FC7)),
                           const SizedBox(width: 8),
@@ -230,7 +294,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                   .map((m) => DropdownMenuItem(
                                         value: m.file,
                                         child: Text(
-                                          '${m.name} (${m.sizeMB} MB)',
+                                          '${m.recommendation?.isBest == true ? '\u2605 ' : m.recommendation?.pick != null ? '\u2606 ' : ''}${m.name} (${m.sizeMB} MB)'
+                                          '${m.recommendation != null ? '  \u2022 ${m.recommendation!.label}' : ''}',
                                           overflow: TextOverflow.ellipsis,
                                         ),
                                       ))
@@ -239,6 +304,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                 setState(() {
                                   _selectedModel = _models.firstWhere((m) => m.file == v);
                                 });
+                                _restoreChat();
                               },
                             ),
                           ),
@@ -258,6 +324,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                               ),
                             ),
                           ],
+                        ],
+                      ),
+                      if (_selectedModel?.recommendation != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4, left: 24),
+                          child: Text(
+                            '${_selectedModel!.recommendation!.isBest ? '\u2605 ' : ''}${_selectedModel!.recommendation!.label}: ${_selectedModel!.recommendation!.reason}',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: _recColor(_selectedModel!.recommendation!.verdict),
+                            ),
+                          ),
+                        ),
                         ],
                       ),
           ),

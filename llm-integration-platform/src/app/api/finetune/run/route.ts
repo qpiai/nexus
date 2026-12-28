@@ -4,6 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import { getFinetuneState, resetState, pushLog, pushLoss } from '@/lib/finetune-state';
 import { getUserFromRequest } from '@/lib/auth';
+import { checkEngine, finetunePython } from '@/lib/finetune-env';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 600;
@@ -43,6 +44,16 @@ export async function POST(req: NextRequest) {
     hfDatasetId = '',
   } = config || {};
 
+  // Plain-language checks before anything starts, so the user sees what to fix rather than a Python traceback.
+  const looksLocal = dataset.startsWith('/') || dataset.includes(path.sep);
+  if (looksLocal && !fs.existsSync(dataset)) {
+    return new Response(JSON.stringify({ error: 'That dataset file could not be found on the server. Open the Data step and pick or create it again.' }), { status: 400 });
+  }
+  const engine = await checkEngine();
+  if (!engine.ready) {
+    return new Response(JSON.stringify({ error: `Training cannot start: ${engine.message}` }), { status: 503 });
+  }
+
   // Use HF dataset ID if provided and not custom upload
   const effectiveDataset = (hfDatasetId && dataset === 'huggingface') ? hfDatasetId : dataset;
 
@@ -59,7 +70,6 @@ export async function POST(req: NextRequest) {
   const outputDir = path.resolve(projectRoot, 'output', userId);
   const scriptsDir = path.resolve(projectRoot, 'scripts');
   const scriptPath = path.join(scriptsDir, 'finetune_unsloth.py');
-  const venvDir = path.join(projectRoot, 'venvs', 'finetune');
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({
@@ -129,33 +139,11 @@ export async function POST(req: NextRequest) {
 
       sendAndTrack('info', { model, dataset, finetuningType, epochs, batchSize });
 
-      // Build PYTHONPATH pointing to site-packages
-      const pythonPaths = [
-        path.join(venvDir, 'lib', 'python3.10', 'site-packages'),
-        path.join(venvDir, 'lib', 'python3.11', 'site-packages'),
-        path.join(venvDir, 'lib', 'python3.12', 'site-packages'),
-        ...(process.env.PYTHONPATH ? [process.env.PYTHONPATH] : []),
-      ].filter(p => fs.existsSync(p)).join(':');
-
-      // Find Python binary in venv (check symlink resolves with fs.realpathSync)
-      let pythonBin = 'python3';
-      const venvPython = path.join(venvDir, 'bin', 'python3');
-      const venvPython2 = path.join(venvDir, 'bin', 'python');
-      try {
-        fs.realpathSync(venvPython);
-        pythonBin = venvPython;
-      } catch {
-        try {
-          fs.realpathSync(venvPython2);
-          pythonBin = venvPython2;
-        } catch {
-          // fallback to system python3
-        }
-      }
+      const { pythonBin, pythonPath: pythonPaths } = finetunePython();
 
       const env = {
         ...process.env,
-        PATH: `${path.join(venvDir, 'bin')}:${process.env.HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin:${process.env.PATH}`,
+        PATH: `${path.join(projectRoot, 'venvs', 'finetune', 'bin')}:${process.env.HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin:${process.env.PATH}`,
         PYTHONPATH: pythonPaths,
         HF_TOKEN: process.env.HF_TOKEN || '',
         CUDA_VISIBLE_DEVICES: process.env.CUDA_VISIBLE_DEVICES || '0',

@@ -10,13 +10,6 @@ import {
 } from 'lucide-react';
 import { QRMobileLogin } from '@/components/qr-mobile-login';
 
-// Default to the public GitHub Release that hosts our pre-built client binaries.
-// Override per-deployment with NEXT_PUBLIC_RELEASES_BASE in .env (point at any
-// HTTPS host that serves the same filenames — your own GH/GL release, R2, S3…).
-const RELEASES_BASE =
-  process.env.NEXT_PUBLIC_RELEASES_BASE ||
-  'https://github.com/qpiai/nexus/releases/download/clients-v1';
-
 interface DownloadItem {
   id: string;
   platform: string;
@@ -34,11 +27,11 @@ const DOWNLOADS: DownloadItem[] = [
   {
     id: 'android-v7',
     platform: 'android',
-    label: 'Android v7 (Latest)',
+    label: 'Android',
     description: 'Full-featured Android client with login/QR pairing, on-device agent system (ReAct + 9 tools), VLM chat, TFLite vision detection & segmentation, llama.cpp JNI, and offline mode.',
-    filename: 'nexus-v7.apk',
-    version: '7.0.0',
-    sizeMB: 28,
+    filename: 'nexus-android.apk',
+    version: '2.6.0',
+    sizeMB: 25,
     icon: <Smartphone className="h-6 w-6" />,
     color: 'text-emerald-400',
     instructions: [
@@ -55,14 +48,14 @@ const DOWNLOADS: DownloadItem[] = [
     platform: 'windows',
     label: 'Windows (Portable)',
     description: 'Portable Windows desktop client with login support. No installation required — extract and run.',
-    filename: 'nexus-desktop-windows.tar.gz',
+    filename: 'nexus-desktop-windows.zip',
     version: '1.2.0',
     sizeMB: 123,
     icon: <Monitor className="h-6 w-6" />,
     color: 'text-blue-400',
     instructions: [
-      'Download and extract the .tar.gz archive',
-      'Open the win-unpacked folder and run "QpiAI Nexus.exe"',
+      'Download the .zip and extract it (right-click → Extract All)',
+      'Open the win-unpacked folder and run "QpiAI Nexus.exe" (Windows may ask to confirm an unsigned app: More info → Run anyway)',
       'Enter your Nexus server URL, then log in with your dashboard credentials',
       'Download models and start local inference or use server mode',
     ],
@@ -154,8 +147,27 @@ const DOWNLOADS: DownloadItem[] = [
   },
 ];
 
+interface LocalRelease { file: string; version: string; size: number; llamaCpp?: string; builtAt: string; sha256: string; url: string }
+
+// Clients built on this server (latest code) override the GitHub release. Filled by useLocalReleases().
+let LOCAL: Record<string, LocalRelease> = {};
+
 function downloadUrl(item: DownloadItem): string {
-  return `${RELEASES_BASE}/${item.filename}`;
+  return LOCAL[item.filename]?.url ?? `/releases/${item.filename}`;
+}
+
+/** Fetch the manifest of locally built clients; re-renders once it arrives. */
+function useLocalReleases() {
+  const [local, setLocal] = useState<Record<string, LocalRelease>>({});
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => {
+    fetch('/api/downloads/local').then(r => (r.ok ? r.json() : { entries: [] })).then((d: { entries: LocalRelease[] }) => {
+      const map = Object.fromEntries((d.entries ?? []).map(e => [e.file, e]));
+      LOCAL = map;
+      setLocal(map);
+    }).catch(() => {}).finally(() => setLoaded(true));
+  }, []);
+  return { local, loaded };
 }
 
 function detectPlatform(): string {
@@ -174,58 +186,26 @@ function formatSize(mb: number): string {
   return `${mb} MB`;
 }
 
-// Probe release URLs via the Next.js server so we bypass browser CORS — GitHub
-// Releases 302-redirect to Azure Blob and neither endpoint emits CORS headers,
-// so a direct client-side HEAD would always fail.
-function useAvailability(items: DownloadItem[]) {
-  const [available, setAvailable] = useState<Set<string>>(new Set());
-  const [checked, setChecked] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const urls = items.map(downloadUrl);
-      let map: Record<string, boolean> = {};
-      try {
-        const res = await fetch('/api/downloads/check', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ urls }),
-        });
-        if (res.ok) map = await res.json();
-      } catch {
-        // If the proxy itself is unreachable, leave every item unavailable —
-        // better to show "Build pending" than a 404 on click.
-      }
-      if (cancelled) return;
-      const ok = new Set(items.filter((it) => map[downloadUrl(it)]).map((it) => it.id));
-      setAvailable(ok);
-      setChecked(true);
-    })();
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  return { available, checked };
-}
-
 export function DownloadsPanel() {
   const [detectedPlatform, setDetectedPlatform] = useState<string>('unknown');
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const { available, checked } = useAvailability(DOWNLOADS);
+  const { local, loaded } = useLocalReleases();
 
   useEffect(() => {
     setDetectedPlatform(detectPlatform());
   }, []);
 
-  const recommended = DOWNLOADS.find(d => d.platform === detectedPlatform);
-  const otherDownloads = DOWNLOADS.filter(d => d.id !== recommended?.id);
-  const isAvailable = (id: string) => !checked || available.has(id);
+  // Only what this server actually publishes, always the newest build, with its real version and size.
+  const items: DownloadItem[] = DOWNLOADS
+    .filter(d => local[d.filename])
+    .map(d => ({ ...d, version: local[d.filename].version, sizeMB: Math.round(local[d.filename].size / 1e6) }));
+  const missing = DOWNLOADS.filter(d => !local[d.filename]).map(d => d.label);
+  const recommended = items.find(d => d.platform === detectedPlatform);
+  const otherDownloads = items.filter(d => d.id !== recommended?.id);
+  const isAvailable = () => true;
 
   const renderDownloadButton = (item: DownloadItem, large: boolean) => {
-    const ok = isAvailable(item.id);
+    const ok = isAvailable();
     const url = downloadUrl(item);
     if (!ok) {
       return (
@@ -265,7 +245,7 @@ export function DownloadsPanel() {
       <div className="text-center space-y-4 py-4 md:py-6">
         <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-primary/10 border border-primary/20 text-xs font-medium text-primary mb-2">
           <Download className="h-3 w-3" />
-          Available for all platforms
+          Always the latest build
         </div>
         <h1 className="text-3xl md:text-4xl font-bold tracking-tight">
           <span className="text-gradient">Nexus</span> Client Downloads
@@ -306,9 +286,13 @@ export function DownloadsPanel() {
 
       {/* All Downloads Grid */}
       <div>
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-4">All Platforms</h2>
+        <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-4">{recommended ? 'Other platforms' : 'Downloads'}</h2>
+        {loaded && items.length === 0 && (
+          <Card><CardContent className="p-8 text-center text-sm text-muted-foreground">No app builds are published on this server yet.</CardContent></Card>
+        )}
+        {!loaded && <div className="h-28 animate-pulse rounded-2xl bg-white/[0.04]" aria-label="Loading downloads" />}
         <div className="grid gap-4 md:gap-5 sm:grid-cols-2">
-          {(recommended ? otherDownloads : DOWNLOADS).map((item, idx) => {
+          {(recommended ? otherDownloads : items).map((item, idx) => {
             const colorHex = item.color === 'text-emerald-400' ? '#34d399'
               : item.color === 'text-blue-400' ? '#60a5fa'
               : item.color === 'text-orange-400' ? '#fb923c'
@@ -333,8 +317,13 @@ export function DownloadsPanel() {
                       <h3 className="font-bold text-sm">{item.label}</h3>
                       <p className="text-xs text-muted-foreground mt-1 leading-relaxed line-clamp-2">{item.description}</p>
                       <div className="flex items-center gap-2 mt-2">
-                        <Badge variant="secondary" className="text-[10px] px-1.5 py-0">v{item.version}</Badge>
-                        <span className="text-[10px] text-muted-foreground">{formatSize(item.sizeMB)}</span>
+                        <Badge variant="secondary" className="text-[10px] px-1.5 py-0">v{local[item.filename]?.version ?? item.version}</Badge>
+                        <span className="text-[10px] text-muted-foreground">{formatSize(local[item.filename] ? Math.round(local[item.filename].size / 1e6) : item.sizeMB)}</span>
+                        {local[item.filename] && (
+                          <Badge variant="outline" className="text-[10px] px-1.5 py-0 text-emerald-400 border-emerald-500/30" title={`SHA-256 ${local[item.filename].sha256}`}>
+                            latest build · llama.cpp {local[item.filename].llamaCpp} · {new Date(local[item.filename].builtAt).toLocaleDateString()}
+                          </Badge>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -377,9 +366,9 @@ export function DownloadsPanel() {
 
       {/* Footer info */}
       <div className="text-center text-xs text-muted-foreground space-y-1 pb-8">
-        <p>All desktop clients are v1.2.0 with email/password login and on-device inference.</p>
-        <p>Built with Electron 33 &middot; Android v7 (Agent+VLM+Vision) &middot; iOS via llama.cpp + Apple MLX</p>
-        <p>Hosted on <a className="underline hover:text-foreground" href={RELEASES_BASE} target="_blank" rel="noopener noreferrer">GitHub Releases</a> &middot; configurable via <code className="text-[10px]">NEXT_PUBLIC_RELEASES_BASE</code></p>
+        <p>Only the newest build of each app is kept here. Every file shows a SHA-256 fingerprint you can check after downloading.</p>
+        <p>Installed apps update themselves: desktop apps check every few hours, and the Android app offers the update when it connects.</p>
+        {loaded && missing.length > 0 && <p>Not published yet: {missing.join(', ')}.</p>}
       </div>
     </div>
   );

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import { DevicesTabs } from '@/components/section-tabs';
 import { useRouter } from 'next/navigation';
 import { Header } from '@/components/header';
 
@@ -12,6 +13,7 @@ export default function DevicesRedirect() {
   return (
     <>
       <Header title="Devices" subtitle="Connected devices" />
+      <DevicesTabs />
     </>
   );
 }

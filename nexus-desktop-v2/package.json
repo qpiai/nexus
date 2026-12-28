@@ -1,6 +1,6 @@
 {
   "name": "nexus-desktop-v2",
-  "version": "2.1.0",
+  "version": "2.3.0",
   "description": "QpiAI Nexus Desktop v2 - On-device LLM inference via llama-server",
   "main": "src/main.js",
   "scripts": {
@@ -9,7 +9,10 @@
     "build-win": "electron-builder --win",
     "build-linux": "electron-builder --linux",
     "build-mac": "electron-builder --mac",
-    "pack": "electron-builder --dir"
+    "pack": "electron-builder --dir",
+    "test": "node --test test/*.test.js",
+    "update-llama-cpp": "node scripts/update-llama-cpp.mjs",
+    "publish-to-server": "bash scripts/publish-to-server.sh"
   },
   "build": {
     "appId": "com.nexus.desktop",
@@ -23,40 +26,74 @@
       "assets/**/*"
     ],
     "win": {
-      "target": ["nsis", "portable"],
+      "target": [
+        "nsis",
+        "portable"
+      ],
       "icon": "assets/icon.ico",
       "extraResources": [
-        { "from": "bin/win-x64/", "to": "bin/", "filter": ["**/*"] }
+        {
+          "from": "bin/win-x64/",
+          "to": "bin/",
+          "filter": [
+            "**/*"
+          ]
+        }
       ]
     },
     "linux": {
-      "target": ["AppImage", "deb"],
+      "target": [
+        "AppImage",
+        "deb"
+      ],
       "icon": "assets/icon.png",
       "extraResources": [
-        { "from": "bin/linux-x64/", "to": "bin/", "filter": ["**/*"] }
+        {
+          "from": "bin/linux-x64/",
+          "to": "bin/",
+          "filter": [
+            "**/*"
+          ]
+        }
       ]
     },
     "mac": {
-      "target": [{ "target": "zip", "arch": ["x64", "arm64"] }],
+      "target": [
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
       "category": "public.app-category.developer-tools",
       "darkModeSupport": true,
       "icon": "assets/icon-512.png",
       "artifactName": "QpiAI-Nexus-macOS-${arch}-${version}.${ext}",
       "extraResources": [
-        { "from": "bin/darwin-${arch}/", "to": "bin/", "filter": ["**/*"] }
+        {
+          "from": "bin/darwin-${arch}/",
+          "to": "bin/",
+          "filter": [
+            "**/*"
+          ]
+        }
       ]
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true
-    }
+    },
+    "afterPack": "scripts/brand-exe.cjs"
   },
   "dependencies": {
     "electron-store": "^8.2.0"
   },
   "devDependencies": {
     "electron": "^33.0.0",
-    "electron-builder": "^25.1.8"
+    "electron-builder": "^25.1.8",
+    "resedit": "^3.1.0"
   }
 }

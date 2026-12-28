@@ -15,6 +15,9 @@ export const MODEL_CATALOG = [
 /** RAM safety margin — only use this fraction of device RAM for the model */
 export const RAM_SAFETY_FACTOR = 0.7;
 
+/** GPU safety margin — a model counts as fully on-GPU only if it needs at most this fraction of VRAM. */
+export const VRAM_SAFETY_FACTOR = 0.9;
+
 /**
  * Estimate model RAM usage in GB for a given quantization bit depth.
  * Formula: (params_in_billions * bits_per_weight) / 8 + overhead
@@ -42,60 +45,98 @@ export interface SupportedModel {
   isMoE?: boolean;         // Mixture of Experts architecture
   numExperts?: number;     // total expert count (MoE only)
   activeExperts?: number;  // active experts per token (MoE only)
+  /** Active parameters per token in billions (MoE). Speed uses this; memory uses paramB. */
+  activeParamB?: number;
+  /** Architecture name as written in GGUF metadata (general.architecture). Used by the runtime-compatibility gate. */
+  ggufArch?: string;
+  /** What the model is good at, used to match the user's task. */
+  capabilities?: ModelCapability[];
+  /** Release date (YYYY-MM-DD) — newer models get a small quality prior. */
+  releasedAt?: string;
 }
+
+export type ModelCapability = 'instruct' | 'thinking' | 'tools' | 'coding' | 'vision' | 'multilingual' | 'long-context';
 
 export const SUPPORTED_MODELS: SupportedModel[] = [
   // --- Open access (no HF auth needed) ---
   // SmolLM3
-  { name: 'SmolLM3 3B', repoId: 'HuggingFaceTB/SmolLM3-3B', methods: ['GGUF', 'FP16'], paramB: 3, modelType: 'LLM', family: 'smollm', description: 'Latest SmolLM — strong reasoning for its size', contextLength: 8192 },
+  { name: 'SmolLM3 3B', repoId: 'HuggingFaceTB/SmolLM3-3B', methods: ['GGUF', 'FP16'], paramB: 3, modelType: 'LLM', family: 'smollm', description: 'Latest SmolLM — strong reasoning for its size', contextLength: 8192, ggufArch: 'smollm3', releasedAt: '2025-07-08' },
   // SmolLM2 — 135M/360M have hidden dims incompatible with AWQ group_size=128
-  { name: 'SmolLM2 135M', repoId: 'HuggingFaceTB/SmolLM2-135M-Instruct', methods: ['GGUF', 'BitNet', 'FP16'], paramB: 0.135, modelType: 'LLM', family: 'smollm', description: 'Ultra-tiny instruction model for IoT/edge', contextLength: 2048 },
-  { name: 'SmolLM2 360M', repoId: 'HuggingFaceTB/SmolLM2-360M-Instruct', methods: ['GGUF', 'BitNet', 'FP16'], paramB: 0.36, modelType: 'LLM', family: 'smollm', description: 'Tiny instruction model with good quality', contextLength: 2048 },
-  { name: 'SmolLM2 1.7B', repoId: 'HuggingFaceTB/SmolLM2-1.7B-Instruct', methods: ['GGUF', 'AWQ', 'GPTQ', 'BitNet', 'MLX', 'FP16'], paramB: 1.7, modelType: 'LLM', family: 'smollm', description: 'Best quality SmolLM for mobile deployment', contextLength: 2048 },
-  // Qwen 3.5 (latest)
-  { name: 'Qwen 3.5 4B', repoId: 'Qwen/Qwen3.5-4B', methods: ['GGUF', 'MLX', 'FP16'], paramB: 4, modelType: 'LLM', family: 'qwen', description: 'Latest Qwen with improved reasoning', contextLength: 32768 },
-  { name: 'Qwen 3.5 9B', repoId: 'Qwen/Qwen3.5-9B', methods: ['GGUF', 'MLX', 'FP16'], paramB: 9, modelType: 'LLM', family: 'qwen', description: 'Premium Qwen for complex tasks', contextLength: 32768 },
+  { name: 'SmolLM2 135M', repoId: 'HuggingFaceTB/SmolLM2-135M-Instruct', methods: ['GGUF', 'BitNet', 'FP16'], paramB: 0.135, modelType: 'LLM', family: 'smollm', description: 'Ultra-tiny instruction model for IoT/edge', contextLength: 2048, ggufArch: 'llama', releasedAt: '2024-10-31' },
+  { name: 'SmolLM2 360M', repoId: 'HuggingFaceTB/SmolLM2-360M-Instruct', methods: ['GGUF', 'BitNet', 'FP16'], paramB: 0.36, modelType: 'LLM', family: 'smollm', description: 'Tiny instruction model with good quality', contextLength: 2048, ggufArch: 'llama', releasedAt: '2024-10-31' },
+  { name: 'SmolLM2 1.7B', repoId: 'HuggingFaceTB/SmolLM2-1.7B-Instruct', methods: ['GGUF', 'AWQ', 'GPTQ', 'BitNet', 'MLX', 'FP16'], paramB: 1.7, modelType: 'LLM', family: 'smollm', description: 'Best quality SmolLM for mobile deployment', contextLength: 2048, ggufArch: 'llama', releasedAt: '2024-10-31' },
+  // Ornith 1.5 — Qwen 3.5-based, tuned for agentic coding and tool calling (MIT). Vendor GGUF/FP8/NVFP4/MLX builds exist.
+  { name: 'Ornith 1.5 9B', repoId: 'ornith-ai/Ornith-1.5-9B', methods: ['GGUF', 'MLX', 'FP16'], paramB: 9.65, modelType: 'LLM', family: 'ornith', description: 'Tool-calling and agentic coding specialist (Qwen 3.5 base)', contextLength: 262144, ggufArch: 'qwen35', capabilities: ['instruct', 'thinking', 'tools', 'coding', 'long-context'], releasedAt: '2026-08-18' },
+  { name: 'Ornith 1.5 35B-A3B (MoE)', repoId: 'ornith-ai/Ornith-1.5-35B-A3B', methods: ['GGUF', 'MLX', 'FP16'], paramB: 35.95, activeParamB: 3, isMoE: true, modelType: 'LLM', family: 'ornith', description: 'MoE tool-calling specialist, ~3B active — fast for its size', contextLength: 262144, ggufArch: 'qwen35moe', capabilities: ['instruct', 'thinking', 'tools', 'coding', 'long-context'], releasedAt: '2026-08-18' },
+  // Qwen 3.8 / 3.6 / 3.5 (latest first)
+  { name: 'Qwen 3.8 27B', repoId: 'Qwen/Qwen3.8-27B', methods: ['GGUF', 'MLX', 'FP16'], paramB: 27.78, isVLM: true, modelType: 'VLM', family: 'qwen', description: 'Newest Qwen dense 27B (Apache-2.0): agentic coding, thinking, text and image input', contextLength: 262144, ggufArch: 'qwen35', capabilities: ['instruct', 'thinking', 'tools', 'coding', 'vision', 'multilingual', 'long-context'], releasedAt: '2026-08-05' },
+  { name: 'Qwen 3.6 35B-A3B (MoE)', repoId: 'Qwen/Qwen3.6-35B-A3B', methods: ['GGUF', 'MLX', 'FP16'], paramB: 35.95, activeParamB: 3, isMoE: true, isVLM: true, modelType: 'VLM', family: 'qwen', description: 'Qwen 3.6 mixture-of-experts, ~3B active', contextLength: 262144, ggufArch: 'qwen35moe', capabilities: ['instruct', 'thinking', 'tools', 'coding', 'vision', 'multilingual', 'long-context'], releasedAt: '2026-04-15' },
+  { name: 'Qwen 3.6 27B', repoId: 'Qwen/Qwen3.6-27B', methods: ['GGUF', 'MLX', 'FP16'], paramB: 27.78, isVLM: true, modelType: 'VLM', family: 'qwen', description: 'Qwen 3.6 dense 27B', contextLength: 262144, ggufArch: 'qwen35', capabilities: ['instruct', 'thinking', 'tools', 'coding', 'vision', 'multilingual', 'long-context'], releasedAt: '2026-04-21' },
+  { name: 'Qwen 3.5 9B', repoId: 'Qwen/Qwen3.5-9B', methods: ['GGUF', 'MLX', 'FP16'], paramB: 9.65, isVLM: true, modelType: 'VLM', family: 'qwen', description: 'Qwen 3.5 9B — strong all-rounder, text and image input', contextLength: 262144, ggufArch: 'qwen35', capabilities: ['instruct', 'thinking', 'tools', 'coding', 'vision', 'multilingual', 'long-context'], releasedAt: '2026-02-27' },
+  { name: 'Qwen 3.5 4B', repoId: 'Qwen/Qwen3.5-4B', methods: ['GGUF', 'MLX', 'FP16'], paramB: 4.66, isVLM: true, modelType: 'VLM', family: 'qwen', description: 'Qwen 3.5 4B — best-in-class small model for 8 GB devices', contextLength: 262144, ggufArch: 'qwen35', capabilities: ['instruct', 'thinking', 'tools', 'vision', 'multilingual', 'long-context'], releasedAt: '2026-02-27' },
   // Qwen 3 — neither AutoAWQ nor AutoGPTQ support qwen3 architecture
-  { name: 'Qwen 3 0.6B', repoId: 'Qwen/Qwen3-0.6B', methods: ['GGUF', 'BitNet', 'MLX', 'FP16'], paramB: 0.6, modelType: 'LLM', family: 'qwen', description: 'Next-gen tiny reasoning model', contextLength: 32768 },
-  { name: 'Qwen 3 1.7B', repoId: 'Qwen/Qwen3-1.7B', methods: ['GGUF', 'MLX', 'FP16'], paramB: 1.7, modelType: 'LLM', family: 'qwen', description: 'Qwen 3 with thinking mode support', contextLength: 32768 },
-  { name: 'Qwen 3 4B', repoId: 'Qwen/Qwen3-4B', methods: ['GGUF', 'MLX', 'FP16'], paramB: 4, modelType: 'LLM', family: 'qwen', description: 'Strong reasoning, laptop-friendly', contextLength: 32768 },
-  { name: 'Qwen 3 8B', repoId: 'Qwen/Qwen3-8B', methods: ['GGUF', 'MLX', 'FP16'], paramB: 8, modelType: 'LLM', family: 'qwen', description: 'Top-tier reasoning & code generation', contextLength: 32768 },
+  { name: 'Qwen 3 0.6B', repoId: 'Qwen/Qwen3-0.6B', methods: ['GGUF', 'BitNet', 'MLX', 'FP16'], paramB: 0.6, modelType: 'LLM', family: 'qwen', description: 'Next-gen tiny reasoning model', contextLength: 32768, ggufArch: 'qwen3', releasedAt: '2025-04-27' },
+  { name: 'Qwen 3 1.7B', repoId: 'Qwen/Qwen3-1.7B', methods: ['GGUF', 'MLX', 'FP16'], paramB: 1.7, modelType: 'LLM', family: 'qwen', description: 'Qwen 3 with thinking mode support', contextLength: 32768, ggufArch: 'qwen3', releasedAt: '2025-04-27' },
+  { name: 'Qwen 3 4B', repoId: 'Qwen/Qwen3-4B', methods: ['GGUF', 'MLX', 'FP16'], paramB: 4, modelType: 'LLM', family: 'qwen', description: 'Strong reasoning, laptop-friendly', contextLength: 32768, ggufArch: 'qwen3', releasedAt: '2025-04-27' },
+  { name: 'Qwen 3 8B', repoId: 'Qwen/Qwen3-8B', methods: ['GGUF', 'MLX', 'FP16'], paramB: 8, modelType: 'LLM', family: 'qwen', description: 'Top-tier reasoning & code generation', contextLength: 32768, ggufArch: 'qwen3', releasedAt: '2025-04-27' },
   // Qwen 2.5 — AutoAWQ doesn't support Qwen2.5 attention architecture
-  { name: 'Qwen 2.5 0.5B', repoId: 'Qwen/Qwen2.5-0.5B-Instruct', methods: ['GGUF', 'GPTQ', 'BitNet', 'MLX', 'FP16'], paramB: 0.5, modelType: 'LLM', family: 'qwen', description: 'Smallest Qwen, multilingual instruction', contextLength: 32768 },
-  { name: 'Qwen 2.5 1.5B', repoId: 'Qwen/Qwen2.5-1.5B-Instruct', methods: ['GGUF', 'GPTQ', 'BitNet', 'MLX', 'FP16'], paramB: 1.5, modelType: 'LLM', family: 'qwen', description: 'Efficient Qwen for mobile & edge', contextLength: 32768 },
-  { name: 'Qwen 2.5 3B', repoId: 'Qwen/Qwen2.5-3B-Instruct', methods: ['GGUF', 'GPTQ', 'MLX', 'FP16'], paramB: 3, modelType: 'LLM', family: 'qwen', description: 'Balanced quality & speed', contextLength: 32768 },
-  { name: 'Qwen 2.5 7B', repoId: 'Qwen/Qwen2.5-7B-Instruct', methods: ['GGUF', 'GPTQ', 'MLX', 'FP16'], paramB: 7, modelType: 'LLM', family: 'qwen', description: 'High quality multilingual & code', contextLength: 32768 },
+  { name: 'Qwen 2.5 0.5B', repoId: 'Qwen/Qwen2.5-0.5B-Instruct', methods: ['GGUF', 'GPTQ', 'BitNet', 'MLX', 'FP16'], paramB: 0.5, modelType: 'LLM', family: 'qwen', description: 'Smallest Qwen, multilingual instruction', contextLength: 32768, ggufArch: 'qwen2', releasedAt: '2024-09-16' },
+  { name: 'Qwen 2.5 1.5B', repoId: 'Qwen/Qwen2.5-1.5B-Instruct', methods: ['GGUF', 'GPTQ', 'BitNet', 'MLX', 'FP16'], paramB: 1.5, modelType: 'LLM', family: 'qwen', description: 'Efficient Qwen for mobile & edge', contextLength: 32768, ggufArch: 'qwen2', releasedAt: '2024-09-17' },
+  { name: 'Qwen 2.5 3B', repoId: 'Qwen/Qwen2.5-3B-Instruct', methods: ['GGUF', 'GPTQ', 'MLX', 'FP16'], paramB: 3, modelType: 'LLM', family: 'qwen', description: 'Balanced quality & speed', contextLength: 32768, ggufArch: 'qwen2', releasedAt: '2024-09-17' },
+  { name: 'Qwen 2.5 7B', repoId: 'Qwen/Qwen2.5-7B-Instruct', methods: ['GGUF', 'GPTQ', 'MLX', 'FP16'], paramB: 7, modelType: 'LLM', family: 'qwen', description: 'High quality multilingual & code', contextLength: 32768, ggufArch: 'qwen2', releasedAt: '2024-09-16' },
   // Phi
   // Phi — AutoGPTQ 0.7.1 doesn't support phi3 arch; AutoAWQ 0.2.9 does
-  { name: 'Phi-3 Mini 3.8B', repoId: 'microsoft/Phi-3-mini-4k-instruct', methods: ['GGUF', 'AWQ', 'MLX', 'FP16'], paramB: 3.8, modelType: 'LLM', family: 'phi', description: 'Microsoft SLM, strong at reasoning', contextLength: 4096 },
-  { name: 'Phi-4 Mini 3.8B', repoId: 'microsoft/Phi-4-mini-instruct', methods: ['GGUF', 'AWQ', 'MLX', 'FP16'], paramB: 3.8, modelType: 'LLM', family: 'phi', description: 'Latest Phi with enhanced math & code', contextLength: 4096 },
+  { name: 'Phi-3 Mini 3.8B', repoId: 'microsoft/Phi-3-mini-4k-instruct', methods: ['GGUF', 'AWQ', 'MLX', 'FP16'], paramB: 3.8, modelType: 'LLM', family: 'phi', description: 'Microsoft SLM, strong at reasoning', contextLength: 4096, ggufArch: 'phi3', releasedAt: '2024-04-22' },
+  { name: 'Phi-4 Mini 3.8B', repoId: 'microsoft/Phi-4-mini-instruct', methods: ['GGUF', 'AWQ', 'MLX', 'FP16'], paramB: 3.8, modelType: 'LLM', family: 'phi', description: 'Latest Phi with enhanced math & code', contextLength: 4096, ggufArch: 'phi3', releasedAt: '2025-02-19' },
   // Mistral
-  { name: 'Mistral 7B', repoId: 'mistralai/Mistral-7B-v0.3', methods: ['GGUF', 'AWQ', 'GPTQ', 'MLX', 'FP16'], paramB: 7, modelType: 'LLM', family: 'mistral', description: 'Fast & high-quality general purpose', contextLength: 32768 },
-  { name: 'Mistral Small 24B', repoId: 'mistralai/Mistral-Small-24B-Instruct-2501', methods: ['GGUF', 'AWQ', 'GPTQ', 'MLX', 'FP16'], paramB: 24, modelType: 'LLM', family: 'mistral', description: 'Cloud-grade quality, fits on workstation', contextLength: 32768 },
+  { name: 'Mistral 7B', repoId: 'mistralai/Mistral-7B-v0.3', methods: ['GGUF', 'AWQ', 'GPTQ', 'MLX', 'FP16'], paramB: 7, modelType: 'LLM', family: 'mistral', description: 'Fast & high-quality general purpose', contextLength: 32768, ggufArch: 'llama', releasedAt: '2024-05-22' },
+  { name: 'Mistral Small 24B', repoId: 'mistralai/Mistral-Small-24B-Instruct-2501', methods: ['GGUF', 'AWQ', 'GPTQ', 'MLX', 'FP16'], paramB: 24, modelType: 'LLM', family: 'mistral', description: 'Cloud-grade quality, fits on workstation', contextLength: 32768, ggufArch: 'llama', releasedAt: '2025-01-28' },
   // LiquidAI LFM — hybrid attention + state-space architecture (not supported by AutoGPTQ/AutoAWQ)
-  { name: 'LFM 1.2B', repoId: 'LiquidAI/LFM2.5-1.2B-Instruct', methods: ['GGUF', 'MLX', 'FP16'], paramB: 1.2, modelType: 'LLM', family: 'lfm', description: 'Hybrid state-space, fast linear inference', contextLength: 32768 },
-  { name: 'LFM 1.2B Thinking', repoId: 'LiquidAI/LFM2.5-1.2B-Thinking', methods: ['GGUF', 'MLX', 'FP16'], paramB: 1.2, modelType: 'LLM', family: 'lfm', description: 'LFM with chain-of-thought reasoning', contextLength: 32768 },
+  { name: 'LFM3 1.7B', repoId: 'LiquidAI/LFM3-1.7B', methods: ['GGUF', 'MLX', 'FP16'], paramB: 1.73, modelType: 'LLM', family: 'lfm', description: 'Newest Liquid edge model; official QAD 4-bit GGUF. Needs llama.cpp with lfm3 support', contextLength: 32768, ggufArch: 'lfm3', capabilities: ['instruct', 'tools'], releasedAt: '2026-10-23' },
+  { name: 'LFM2.5 24B-A2B (MoE)', repoId: 'LiquidAI/LFM2.5-24B-A2B', methods: ['GGUF', 'FP16'], paramB: 23.97, activeParamB: 2, isMoE: true, modelType: 'LLM', family: 'lfm', description: 'Liquid MoE, ~2B active — laptop-class quality at small-model speed', contextLength: 32768, ggufArch: 'lfm2moe', capabilities: ['instruct', 'tools'], releasedAt: '2026-10-12' },
+  { name: 'LFM2.5 8B-A1B (MoE)', repoId: 'LiquidAI/LFM2.5-8B-A1B', methods: ['GGUF', 'FP16'], paramB: 8.47, activeParamB: 1.5, isMoE: true, modelType: 'LLM', family: 'lfm', description: 'Liquid MoE, ~1B active — very fast on phones and CPUs', contextLength: 32768, ggufArch: 'lfm2moe', capabilities: ['instruct', 'tools'], releasedAt: '2026-05-28' },
+  { name: 'LFM2.5 2.6B', repoId: 'LiquidAI/LFM2.5-2.6B', methods: ['GGUF', 'MLX', 'FP16'], paramB: 2.7, modelType: 'LLM', family: 'lfm', description: 'Hybrid state-space edge model', contextLength: 32768, ggufArch: 'lfm2', capabilities: ['instruct', 'tools'], releasedAt: '2026-07-28' },
+  { name: 'LFM 1.2B', repoId: 'LiquidAI/LFM2.5-1.2B-Instruct', methods: ['GGUF', 'MLX', 'FP16'], paramB: 1.17, modelType: 'LLM', family: 'lfm', description: 'Hybrid state-space, fast linear inference', contextLength: 32768, ggufArch: 'lfm2', capabilities: ['instruct', 'tools'], releasedAt: '2026-01-06' },
+  { name: 'LFM2.5 350M', repoId: 'LiquidAI/LFM2.5-350M', methods: ['GGUF', 'FP16'], paramB: 0.35, modelType: 'LLM', family: 'lfm', description: 'Tiny Liquid model for IoT and microcontroller-class edge', contextLength: 32768, ggufArch: 'lfm2', capabilities: ['instruct'], releasedAt: '2026-03-31' },
+  { name: 'MiniCPM5 2B', repoId: 'openbmb/MiniCPM5-2B', methods: ['GGUF', 'FP16'], paramB: 2.52, modelType: 'LLM', family: 'minicpm', description: 'OpenBMB edge model (Apache-2.0), long context', contextLength: 32768, ggufArch: 'llama', capabilities: ['instruct'], releasedAt: '2026-09-06' },
+  // IBM Granite 4.2 (Apache-2.0) — vendor FP8/NVFP4 builds exist for servers
+  { name: 'Granite 4.2 8B', repoId: 'ibm-granite/granite-4.2-8b', methods: ['GGUF', 'FP16'], paramB: 8.79, modelType: 'LLM', family: 'granite', description: 'IBM enterprise model, strong tool calling and RAG', contextLength: 131072, ggufArch: 'granite', capabilities: ['instruct', 'tools', 'long-context'], releasedAt: '2026-08-07' },
+  { name: 'Granite 4.2 3B', repoId: 'ibm-granite/granite-4.2-3b', methods: ['GGUF', 'FP16'], paramB: 3.66, modelType: 'LLM', family: 'granite', description: 'Small IBM model for edge RAG and tools', contextLength: 131072, ggufArch: 'granite', capabilities: ['instruct', 'tools', 'long-context'], releasedAt: '2026-08-07' },
+  // NVIDIA — new "dory" architecture; not yet loadable by the bundled llama.cpp (runtime gate filters it)
+  { name: 'Nemotron Dory 4B', repoId: 'nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16', methods: ['GGUF', 'FP16'], paramB: 3.98, modelType: 'LLM', family: 'nemotron', description: 'NVIDIA small reasoning model (needs a newer llama.cpp)', contextLength: 131072, ggufArch: 'dory', capabilities: ['instruct', 'thinking', 'tools'], releasedAt: '2026-10-16' },
+  // OpenAI open-weight MoE
+  { name: 'gpt-oss 20B (MoE)', repoId: 'openai/gpt-oss-20b', methods: ['GGUF', 'FP16'], paramB: 20.91, activeParamB: 3.6, isMoE: true, modelType: 'LLM', family: 'gpt-oss', description: 'OpenAI open-weight MoE (~3.6B active), strong reasoning and tools', contextLength: 131072, ggufArch: 'gpt-oss', capabilities: ['instruct', 'thinking', 'tools', 'coding', 'long-context'], releasedAt: '2025-08-04' },
+  { name: 'LFM 1.2B Thinking', repoId: 'LiquidAI/LFM2.5-1.2B-Thinking', methods: ['GGUF', 'MLX', 'FP16'], paramB: 1.17, modelType: 'LLM', family: 'lfm', description: 'LFM with chain-of-thought reasoning', contextLength: 32768, ggufArch: 'lfm2', capabilities: ['thinking'], releasedAt: '2026-01-20' },
   // DeepSeek — Qwen-based distilled reasoning model
-  { name: 'DeepSeek-R1 1.5B', repoId: 'deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B', methods: ['GGUF', 'GPTQ', 'MLX', 'FP16'], paramB: 1.5, modelType: 'LLM', family: 'deepseek', description: 'Distilled reasoning, great for edge', contextLength: 32768 },
-  { name: 'DeepSeek-R1 7B', repoId: 'deepseek-ai/DeepSeek-R1-Distill-Qwen-7B', methods: ['GGUF', 'AWQ', 'GPTQ', 'MLX', 'FP16'], paramB: 7, modelType: 'LLM', family: 'deepseek', description: 'Strong reasoning with think blocks', contextLength: 32768 },
+  { name: 'DeepSeek-R1 1.5B', repoId: 'deepseek-ai/DeepSeek-R1-Distill-Qwen-1.5B', methods: ['GGUF', 'GPTQ', 'MLX', 'FP16'], paramB: 1.5, modelType: 'LLM', family: 'deepseek', description: 'Distilled reasoning, great for edge', contextLength: 32768, ggufArch: 'qwen2', releasedAt: '2025-01-20' },
+  { name: 'DeepSeek-R1 7B', repoId: 'deepseek-ai/DeepSeek-R1-Distill-Qwen-7B', methods: ['GGUF', 'AWQ', 'GPTQ', 'MLX', 'FP16'], paramB: 7, modelType: 'LLM', family: 'deepseek', description: 'Strong reasoning with think blocks', contextLength: 32768, ggufArch: 'qwen2', releasedAt: '2025-01-20' },
   // --- Gated access (needs HF token) ---
   // Gemma 3 (latest) + Gemma 3n — AutoGPTQ only supports gemma (v1/v2), not gemma3 arch
-  { name: 'Gemma 3n 2B', repoId: 'google/gemma-3n-E2B-it', methods: ['GGUF', 'FP16'], paramB: 2, modelType: 'LLM', family: 'gemma', description: 'Newest Gemma — optimized for on-device', contextLength: 8192 },
-  { name: 'Gemma 3 1B', repoId: 'google/gemma-3-1b-it', methods: ['GGUF', 'BitNet', 'MLX', 'FP16'], paramB: 1, modelType: 'LLM', family: 'gemma', description: 'Google compact model for mobile', contextLength: 8192 },
-  { name: 'Gemma 3 4B', repoId: 'google/gemma-3-4b-it', methods: ['GGUF', 'MLX', 'FP16'], paramB: 4, modelType: 'LLM', family: 'gemma', description: 'Strong multilingual & reasoning', contextLength: 8192 },
+  // Gemma 4 — official QAT 4-bit GGUFs from Google. Total params include audio/vision towers. Needs llama.cpp with gemma4.
+  { name: 'Gemma 4 E2B', repoId: 'google/gemma-4-E2B-it', methods: ['GGUF', 'MLX', 'FP16'], paramB: 5.12, activeParamB: 2, modelType: 'LLM', family: 'gemma', description: 'On-device Gemma 4 (effective 2B), official QAT build', contextLength: 131072, ggufArch: 'gemma4', capabilities: ['instruct', 'tools', 'vision', 'multilingual'], releasedAt: '2026-03-02' },
+  { name: 'Gemma 4 E4B', repoId: 'google/gemma-4-E4B-it', methods: ['GGUF', 'MLX', 'FP16'], paramB: 8.0, activeParamB: 4, modelType: 'LLM', family: 'gemma', description: 'On-device Gemma 4 (effective 4B), official QAT build', contextLength: 131072, ggufArch: 'gemma4', capabilities: ['instruct', 'tools', 'vision', 'multilingual'], releasedAt: '2026-03-02' },
+  { name: 'Gemma 4 12B', repoId: 'google/gemma-4-12B-it', methods: ['GGUF', 'MLX', 'FP16'], paramB: 11.96, modelType: 'LLM', family: 'gemma', description: 'Gemma 4 12B, official QAT build — laptop sweet spot', contextLength: 131072, ggufArch: 'gemma4', capabilities: ['instruct', 'tools', 'vision', 'multilingual', 'long-context'], releasedAt: '2026-05-23' },
+  { name: 'Gemma 3n 2B', repoId: 'google/gemma-3n-E2B-it', methods: ['GGUF', 'FP16'], paramB: 2, modelType: 'LLM', family: 'gemma', description: 'Newest Gemma — optimized for on-device', contextLength: 8192, ggufArch: 'gemma3n', releasedAt: '2025-06-12' },
+  { name: 'Gemma 3 1B', repoId: 'google/gemma-3-1b-it', methods: ['GGUF', 'BitNet', 'MLX', 'FP16'], paramB: 1, modelType: 'LLM', family: 'gemma', description: 'Google compact model for mobile', contextLength: 8192, ggufArch: 'gemma3', releasedAt: '2025-03-10' },
+  { name: 'Gemma 3 4B', repoId: 'google/gemma-3-4b-it', methods: ['GGUF', 'MLX', 'FP16'], paramB: 4, modelType: 'LLM', family: 'gemma', description: 'Strong multilingual & reasoning', contextLength: 8192, ggufArch: 'gemma3', releasedAt: '2025-02-20' },
   // Gemma 2
-  { name: 'Gemma 2 2B', repoId: 'google/gemma-2-2b-it', methods: ['GGUF', 'AWQ', 'GPTQ', 'BitNet', 'MLX', 'FP16'], paramB: 2, modelType: 'LLM', family: 'gemma', description: 'Proven 2B model, battle-tested', contextLength: 8192 },
-  { name: 'Gemma 2 9B', repoId: 'google/gemma-2-9b-it', methods: ['GGUF', 'AWQ', 'GPTQ', 'MLX', 'FP16'], paramB: 9, modelType: 'LLM', family: 'gemma', description: 'Top-tier Google model for laptops', contextLength: 8192 },
+  { name: 'Gemma 2 2B', repoId: 'google/gemma-2-2b-it', methods: ['GGUF', 'AWQ', 'GPTQ', 'BitNet', 'MLX', 'FP16'], paramB: 2, modelType: 'LLM', family: 'gemma', description: 'Proven 2B model, battle-tested', contextLength: 8192, ggufArch: 'gemma2', releasedAt: '2024-07-16' },
+  { name: 'Gemma 2 9B', repoId: 'google/gemma-2-9b-it', methods: ['GGUF', 'AWQ', 'GPTQ', 'MLX', 'FP16'], paramB: 9, modelType: 'LLM', family: 'gemma', description: 'Top-tier Google model for laptops', contextLength: 8192, ggufArch: 'gemma2', releasedAt: '2024-06-24' },
   // LLaMA
-  { name: 'Llama 3.2 1B', repoId: 'meta-llama/Llama-3.2-1B-Instruct', methods: ['GGUF', 'AWQ', 'GPTQ', 'BitNet', 'MLX', 'FP16'], paramB: 1, modelType: 'LLM', family: 'llama', description: 'Meta compact model for edge & mobile', contextLength: 131072 },
-  { name: 'Llama 3.2 3B', repoId: 'meta-llama/Llama-3.2-3B-Instruct', methods: ['GGUF', 'AWQ', 'GPTQ', 'MLX', 'FP16'], paramB: 3, modelType: 'LLM', family: 'llama', description: 'Balanced Llama for mobile devices', contextLength: 131072 },
-  { name: 'Llama 3.1 8B', repoId: 'meta-llama/Llama-3.1-8B-Instruct', methods: ['GGUF', 'AWQ', 'GPTQ', 'MLX', 'FP16'], paramB: 8, modelType: 'LLM', family: 'llama', description: 'Industry standard 8B instruction model', contextLength: 131072 },
-  { name: 'Llama 3.3 70B', repoId: 'meta-llama/Llama-3.3-70B-Instruct', methods: ['GGUF', 'AWQ', 'GPTQ', 'MLX', 'FP16'], paramB: 70, modelType: 'LLM', family: 'llama', description: 'Frontier model, cloud deployment only', contextLength: 131072 },
+  { name: 'Llama 3.2 1B', repoId: 'meta-llama/Llama-3.2-1B-Instruct', methods: ['GGUF', 'AWQ', 'GPTQ', 'BitNet', 'MLX', 'FP16'], paramB: 1, modelType: 'LLM', family: 'llama', description: 'Meta compact model for edge & mobile', contextLength: 131072, ggufArch: 'llama', releasedAt: '2024-09-18' },
+  { name: 'Llama 3.2 3B', repoId: 'meta-llama/Llama-3.2-3B-Instruct', methods: ['GGUF', 'AWQ', 'GPTQ', 'MLX', 'FP16'], paramB: 3, modelType: 'LLM', family: 'llama', description: 'Balanced Llama for mobile devices', contextLength: 131072, ggufArch: 'llama', releasedAt: '2024-09-18' },
+  { name: 'Llama 3.1 8B', repoId: 'meta-llama/Llama-3.1-8B-Instruct', methods: ['GGUF', 'AWQ', 'GPTQ', 'MLX', 'FP16'], paramB: 8, modelType: 'LLM', family: 'llama', description: 'Industry standard 8B instruction model', contextLength: 131072, ggufArch: 'llama', releasedAt: '2024-07-18' },
+  { name: 'Llama 3.3 70B', repoId: 'meta-llama/Llama-3.3-70B-Instruct', methods: ['GGUF', 'AWQ', 'GPTQ', 'MLX', 'FP16'], paramB: 70, modelType: 'LLM', family: 'llama', description: 'Frontier model, cloud deployment only', contextLength: 131072, ggufArch: 'llama', releasedAt: '2024-11-26' },
   // --- Vision-Language Models (VLMs) ---
-  { name: 'Qwen 2.5 VL 3B', repoId: 'Qwen/Qwen2.5-VL-3B-Instruct', methods: ['GGUF', 'FP16'], paramB: 3, isVLM: true, modelType: 'VLM', family: 'qwen', description: 'Compact vision-language, image understanding', contextLength: 32768 },
-  { name: 'Qwen 2.5 VL 7B', repoId: 'Qwen/Qwen2.5-VL-7B-Instruct', methods: ['GGUF', 'FP16'], paramB: 7, isVLM: true, modelType: 'VLM', family: 'qwen', description: 'Strong VLM for OCR, charts & photos', contextLength: 32768 },
-  { name: 'SmolVLM 2.2B', repoId: 'HuggingFaceTB/SmolVLM-Instruct', methods: ['GGUF', 'FP16'], paramB: 2.2, isVLM: true, modelType: 'VLM', family: 'smollm', description: 'Tiny VLM for mobile image chat', contextLength: 4096 },
-  { name: 'Gemma 3 4B Vision', repoId: 'google/gemma-3-4b-it', methods: ['GGUF', 'FP16'], paramB: 4, isVLM: true, modelType: 'VLM', family: 'gemma', description: 'Google multimodal with image input', contextLength: 8192 },
+  { name: 'Qwen 3.5 0.8B', repoId: 'Qwen/Qwen3.5-0.8B', methods: ['GGUF', 'MLX', 'FP16'], paramB: 0.87, isVLM: true, modelType: 'VLM', family: 'qwen', description: 'Newest tiny Qwen (Apache-2.0), text and image input', contextLength: 262144, ggufArch: 'qwen35', capabilities: ['instruct', 'thinking', 'vision', 'multilingual'], releasedAt: '2026-02-28' },
+  { name: 'Qwen 3.5 2B', repoId: 'Qwen/Qwen3.5-2B', methods: ['GGUF', 'MLX', 'FP16'], paramB: 2.27, isVLM: true, modelType: 'VLM', family: 'qwen', description: 'Qwen 3.5 small multimodal model for phones and laptops', contextLength: 262144, ggufArch: 'qwen35', capabilities: ['instruct', 'thinking', 'tools', 'vision', 'multilingual'], releasedAt: '2026-02-28' },
+  { name: 'Qwen 3.5 35B-A3B (MoE)', repoId: 'Qwen/Qwen3.5-35B-A3B', methods: ['GGUF', 'FP16'], paramB: 35.95, activeParamB: 3, isVLM: true, modelType: 'VLM', family: 'qwen', description: 'Qwen 3.5 mixture-of-experts, about 3B active parameters', contextLength: 262144, isMoE: true, ggufArch: 'qwen35moe', capabilities: ['instruct', 'thinking', 'tools', 'coding', 'vision'], releasedAt: '2026-02-25' },
+  { name: 'Qwen 3.5 122B-A10B (MoE)', repoId: 'Qwen/Qwen3.5-122B-A10B', methods: ['GGUF', 'FP16'], paramB: 122, isVLM: true, modelType: 'VLM', family: 'qwen', description: 'Qwen 3.5 large mixture-of-experts, about 10B active. Server class', contextLength: 32768, isMoE: true, ggufArch: 'qwen35moe', releasedAt: '2026-02-24' },
+  { name: 'Qwen 3.5 397B-A17B (MoE)', repoId: 'Qwen/Qwen3.5-397B-A17B', methods: ['GGUF', 'FP16'], paramB: 397, isVLM: true, modelType: 'VLM', family: 'qwen', description: 'Qwen 3.5 frontier mixture-of-experts, about 17B active. Cloud class', contextLength: 32768, isMoE: true, ggufArch: 'qwen35moe', releasedAt: '2026-02-16' },
+  { name: 'Qwen 2.5 VL 3B', repoId: 'Qwen/Qwen2.5-VL-3B-Instruct', methods: ['GGUF', 'FP16'], paramB: 3, isVLM: true, modelType: 'VLM', family: 'qwen', description: 'Compact vision-language, image understanding', contextLength: 32768, ggufArch: 'qwen2vl', releasedAt: '2025-01-26' },
+  { name: 'Qwen 2.5 VL 7B', repoId: 'Qwen/Qwen2.5-VL-7B-Instruct', methods: ['GGUF', 'FP16'], paramB: 7, isVLM: true, modelType: 'VLM', family: 'qwen', description: 'Strong VLM for OCR, charts & photos', contextLength: 32768, ggufArch: 'qwen2vl', releasedAt: '2025-01-26' },
+  { name: 'SmolVLM 2.2B', repoId: 'HuggingFaceTB/SmolVLM-Instruct', methods: ['GGUF', 'FP16'], paramB: 2.2, isVLM: true, modelType: 'VLM', family: 'smollm', description: 'Tiny VLM for mobile image chat', contextLength: 4096, ggufArch: 'llama', releasedAt: '2024-11-18' },
+  { name: 'Gemma 3 4B Vision', repoId: 'google/gemma-3-4b-it', methods: ['GGUF', 'FP16'], paramB: 4, isVLM: true, modelType: 'VLM', family: 'gemma', description: 'Google multimodal with image input', contextLength: 8192, ggufArch: 'gemma3', releasedAt: '2025-02-20' },
 ];
 
 export const METHOD_BITS: Record<string, number[]> = {
@@ -116,7 +157,7 @@ export function getModelNameList(): string[] {
  *  The first model in each family group in SUPPORTED_MODELS is treated as latest. */
 export function getModelNameListAnnotated(): string[] {
   const seenFamilies = new Set<string>();
-  return SUPPORTED_MODELS.filter(m => m.modelType === 'LLM').map(m => {
+  return SUPPORTED_MODELS.filter(m => m.modelType === 'LLM' || m.modelType === 'VLM').map(m => {
     if (!seenFamilies.has(m.family)) {
       seenFamilies.add(m.family);
       return `${m.name} (latest)`;
@@ -560,6 +601,45 @@ export const GPU_BANDWIDTH_GBS: Record<string, number> = {
   'm2 ultra': 800, 'm2 max': 400, 'm2 pro': 200, 'm2': 100,
   'm1 ultra': 800, 'm1 max': 400, 'm1 pro': 200, 'm1': 68,
 };
+
+/**
+ * GPU memory (GB) by model name. Where a name ships with several sizes, the SMALLER one is used
+ * (safety first). Laptop GPUs often have less VRAM than the desktop card with the same name, so
+ * LAPTOP_GPU_VRAM_GB overrides when the device is a laptop. An explicit "8GB" in the GPU text wins.
+ */
+export const GPU_VRAM_GB: Record<string, number> = {
+  '5090': 32, '5080': 16, '5070 ti': 16, '5070': 12, '5060 ti': 8, '5060': 8,
+  '4090': 24, '4080 super': 16, '4080': 16, '4070 ti super': 16, '4070 ti': 12, '4070 super': 12, '4070': 12, '4060 ti': 8, '4060': 8,
+  '3090 ti': 24, '3090': 24, '3080 ti': 12, '3080': 10, '3070 ti': 8, '3070': 8, '3060 ti': 8, '3060': 8,
+  '2080 ti': 11, '2080 super': 8, '2080': 8, '2070 super': 8, '2070': 8, '2060 super': 8, '2060': 6,
+  '1660 ti': 6, '1660 super': 6, '1660': 6, '1650 super': 4, '1650': 4,
+  'h200': 141, 'h100': 80, 'a100': 40, 'l40s': 48, 'l40': 48, 'l4': 24, 'a10g': 24, 'a10': 24, 't4': 16, 'v100': 16,
+  'a6000': 48, 'a5000': 24, 'a4000': 16,
+  '7900 xtx': 24, '7900 xt': 20, '7800 xt': 16, '7700 xt': 12, '7600': 8, '6900 xt': 16, '6800 xt': 16, '6700 xt': 12, '6600 xt': 8,
+  '9070 xt': 16, '9070': 16, 'mi300x': 192, 'mi300': 128, 'mi250x': 128, 'mi250': 128, 'mi210': 64, 'mi100': 32,
+};
+export const LAPTOP_GPU_VRAM_GB: Record<string, number> = {
+  '5090': 24, '5080': 16, '5070 ti': 12, '5070': 8, '5060': 8,
+  '4090': 16, '4080': 12, '4070': 8, '4060': 8, '4050': 6,
+  '3080 ti': 16, '3080': 8, '3070 ti': 8, '3070': 8, '3060': 6, '3050 ti': 4, '3050': 4,
+};
+
+function longestKeyMatch(table: Record<string, number>, lower: string): number | null {
+  const keys = Object.keys(table).sort((a, b) => b.length - a.length);
+  for (const k of keys) if (lower.includes(k)) return table[k];
+  return null;
+}
+
+/** VRAM for a GPU description, or null if unknown. Never guesses high. */
+export function lookupGPUVRAM(gpuInfo: string, deviceType?: string): number | null {
+  if (!gpuInfo) return null;
+  const lower = gpuInfo.toLowerCase();
+  if (deviceType === 'laptop' || /laptop|mobile|max-q/.test(lower)) {
+    const lap = longestKeyMatch(LAPTOP_GPU_VRAM_GB, lower);
+    if (lap !== null) return lap;
+  }
+  return longestKeyMatch(GPU_VRAM_GB, lower);
+}
 
 /** Look up GPU memory bandwidth from gpuInfo string.
  *  Tries longest match first to avoid '4070' matching before '4070 ti'. */

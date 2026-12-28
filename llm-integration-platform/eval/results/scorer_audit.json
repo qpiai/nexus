@@ -1,0 +1,658 @@
+{
+  "commit": "see git rev-parse HEAD of nexus/",
+  "catalogSize": 58,
+  "nexusBenchSubsetSize": 7,
+  "table3": {
+    "CPU-only (8 cores)": {
+      "1": "SmolLM2 135M / Q5_K_M",
+      "2": "LFM2.5 350M / Q8_0",
+      "4": "LFM3 1.7B / Q5_K_M",
+      "8": "Granite 4.2 3B / Q4_K_M",
+      "12": "Gemma 4 E2B / Q5_K_M",
+      "16": "LFM2.5 8B-A1B (MoE) / Q5_K_M",
+      "32": "gpt-oss 20B (MoE) / Q4_K_M",
+      "64": "Ornith 1.5 35B-A3B (MoE) / Q5_K_M",
+      "128": "Ornith 1.5 35B-A3B (MoE) / Q5_K_M"
+    },
+    "RTX 4090": {
+      "1": "SmolLM2 135M / Q5_K_M",
+      "2": "LFM2.5 350M / Q8_0",
+      "4": "LFM3 1.7B / Q5_K_M",
+      "8": "Granite 4.2 3B / Q5_K_M",
+      "12": "Granite 4.2 8B / Q4_K_M",
+      "16": "Ornith 1.5 9B / Q4_K_M",
+      "32": "Gemma 4 12B / Q8_0",
+      "64": "Qwen 3.8 27B / Q5_K_M",
+      "128": "Qwen 3.8 27B / Q5_K_M"
+    },
+    "Apple M3 Pro": {
+      "1": "SmolLM2 135M / Q5_K_M",
+      "2": "LFM2.5 350M / Q8_0",
+      "4": "LFM3 1.7B / mlx-4bit",
+      "8": "Qwen 3.5 4B / mlx-4bit",
+      "12": "Qwen 3 8B / mlx-4bit",
+      "16": "Ornith 1.5 9B / mlx-4bit",
+      "32": "Ornith 1.5 9B / mlx-4bit",
+      "64": "Ornith 1.5 35B-A3B (MoE) / Q5_K_M",
+      "128": "Ornith 1.5 35B-A3B (MoE) / mlx-8bit"
+    }
+  },
+  "grid": {
+    "ram": [
+      1,
+      2,
+      3,
+      4,
+      6,
+      8,
+      10,
+      12
+    ],
+    "cores": [
+      1,
+      2
+    ],
+    "tau": [
+      0,
+      5,
+      10,
+      20
+    ],
+    "scenarios": 64
+  },
+  "gridFullCatalogSub1BCount": 24,
+  "gridNexusSubsetSmallestCount": 8,
+  "gridNexusSubsetPickCounts": {
+    "SmolLM2 135M / Q5_K_M": 8,
+    "Qwen 3 0.6B / Q5_K_M": 8,
+    "Qwen 3 0.6B / Q8_0": 8,
+    "Qwen 3 1.7B / Q5_K_M": 8,
+    "Qwen 3 1.7B / Q8_0": 32
+  },
+  "cpuSweep1to128": {
+    "total": 128,
+    "top1BCount": 3
+  },
+  "appleSweepGE8GB": {
+    "total": 11,
+    "top1_5BCount": 0
+  },
+  "scenarios": [
+    {
+      "ram": 1,
+      "cores": 1,
+      "tau": 0,
+      "fullCatalogPick": "SmolLM2 135M / Q5_K_M",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / Q5_K_M",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 1,
+      "cores": 1,
+      "tau": 5,
+      "fullCatalogPick": "SmolLM2 135M / Q5_K_M",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / Q5_K_M",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 1,
+      "cores": 1,
+      "tau": 10,
+      "fullCatalogPick": "SmolLM2 135M / Q5_K_M",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / Q5_K_M",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 1,
+      "cores": 1,
+      "tau": 20,
+      "fullCatalogPick": "SmolLM2 135M / Q5_K_M",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / Q5_K_M",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 1,
+      "cores": 2,
+      "tau": 0,
+      "fullCatalogPick": "SmolLM2 135M / Q5_K_M",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / Q5_K_M",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 1,
+      "cores": 2,
+      "tau": 5,
+      "fullCatalogPick": "SmolLM2 135M / Q5_K_M",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / Q5_K_M",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 1,
+      "cores": 2,
+      "tau": 10,
+      "fullCatalogPick": "SmolLM2 135M / Q5_K_M",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / Q5_K_M",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 1,
+      "cores": 2,
+      "tau": 20,
+      "fullCatalogPick": "SmolLM2 135M / Q5_K_M",
+      "fullCatalogParamB": 0.135,
+      "nexusSubsetPick": "SmolLM2 135M / Q5_K_M",
+      "nexusSubsetParamB": 0.135
+    },
+    {
+      "ram": 2,
+      "cores": 1,
+      "tau": 0,
+      "fullCatalogPick": "LFM2.5 350M / Q8_0",
+      "fullCatalogParamB": 0.35,
+      "nexusSubsetPick": "Qwen 3 0.6B / Q5_K_M",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 2,
+      "cores": 1,
+      "tau": 5,
+      "fullCatalogPick": "LFM2.5 350M / Q8_0",
+      "fullCatalogParamB": 0.35,
+      "nexusSubsetPick": "Qwen 3 0.6B / Q5_K_M",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 2,
+      "cores": 1,
+      "tau": 10,
+      "fullCatalogPick": "LFM2.5 350M / Q8_0",
+      "fullCatalogParamB": 0.35,
+      "nexusSubsetPick": "Qwen 3 0.6B / Q5_K_M",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 2,
+      "cores": 1,
+      "tau": 20,
+      "fullCatalogPick": "LFM2.5 350M / Q8_0",
+      "fullCatalogParamB": 0.35,
+      "nexusSubsetPick": "Qwen 3 0.6B / Q5_K_M",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 2,
+      "cores": 2,
+      "tau": 0,
+      "fullCatalogPick": "LFM2.5 350M / Q8_0",
+      "fullCatalogParamB": 0.35,
+      "nexusSubsetPick": "Qwen 3 0.6B / Q5_K_M",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 2,
+      "cores": 2,
+      "tau": 5,
+      "fullCatalogPick": "LFM2.5 350M / Q8_0",
+      "fullCatalogParamB": 0.35,
+      "nexusSubsetPick": "Qwen 3 0.6B / Q5_K_M",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 2,
+      "cores": 2,
+      "tau": 10,
+      "fullCatalogPick": "LFM2.5 350M / Q8_0",
+      "fullCatalogParamB": 0.35,
+      "nexusSubsetPick": "Qwen 3 0.6B / Q5_K_M",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 2,
+      "cores": 2,
+      "tau": 20,
+      "fullCatalogPick": "LFM2.5 350M / Q8_0",
+      "fullCatalogParamB": 0.35,
+      "nexusSubsetPick": "Qwen 3 0.6B / Q5_K_M",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 3,
+      "cores": 1,
+      "tau": 0,
+      "fullCatalogPick": "Qwen 3.5 0.8B / Q5_K_M",
+      "fullCatalogParamB": 0.87,
+      "nexusSubsetPick": "Qwen 3 0.6B / Q8_0",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 3,
+      "cores": 1,
+      "tau": 5,
+      "fullCatalogPick": "Qwen 3.5 0.8B / Q5_K_M",
+      "fullCatalogParamB": 0.87,
+      "nexusSubsetPick": "Qwen 3 0.6B / Q8_0",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 3,
+      "cores": 1,
+      "tau": 10,
+      "fullCatalogPick": "Qwen 3.5 0.8B / Q5_K_M",
+      "fullCatalogParamB": 0.87,
+      "nexusSubsetPick": "Qwen 3 0.6B / Q8_0",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 3,
+      "cores": 1,
+      "tau": 20,
+      "fullCatalogPick": "Qwen 3.5 0.8B / Q5_K_M",
+      "fullCatalogParamB": 0.87,
+      "nexusSubsetPick": "Qwen 3 0.6B / Q8_0",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 3,
+      "cores": 2,
+      "tau": 0,
+      "fullCatalogPick": "Qwen 3.5 0.8B / Q5_K_M",
+      "fullCatalogParamB": 0.87,
+      "nexusSubsetPick": "Qwen 3 0.6B / Q8_0",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 3,
+      "cores": 2,
+      "tau": 5,
+      "fullCatalogPick": "Qwen 3.5 0.8B / Q5_K_M",
+      "fullCatalogParamB": 0.87,
+      "nexusSubsetPick": "Qwen 3 0.6B / Q8_0",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 3,
+      "cores": 2,
+      "tau": 10,
+      "fullCatalogPick": "Qwen 3.5 0.8B / Q5_K_M",
+      "fullCatalogParamB": 0.87,
+      "nexusSubsetPick": "Qwen 3 0.6B / Q8_0",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 3,
+      "cores": 2,
+      "tau": 20,
+      "fullCatalogPick": "Qwen 3.5 0.8B / Q5_K_M",
+      "fullCatalogParamB": 0.87,
+      "nexusSubsetPick": "Qwen 3 0.6B / Q8_0",
+      "nexusSubsetParamB": 0.6
+    },
+    {
+      "ram": 4,
+      "cores": 1,
+      "tau": 0,
+      "fullCatalogPick": "LFM3 1.7B / Q5_K_M",
+      "fullCatalogParamB": 1.73,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q5_K_M",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 4,
+      "cores": 1,
+      "tau": 5,
+      "fullCatalogPick": "LFM3 1.7B / Q5_K_M",
+      "fullCatalogParamB": 1.73,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q5_K_M",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 4,
+      "cores": 1,
+      "tau": 10,
+      "fullCatalogPick": "LFM3 1.7B / Q5_K_M",
+      "fullCatalogParamB": 1.73,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q5_K_M",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 4,
+      "cores": 1,
+      "tau": 20,
+      "fullCatalogPick": "LFM3 1.7B / Q5_K_M",
+      "fullCatalogParamB": 1.73,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q5_K_M",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 4,
+      "cores": 2,
+      "tau": 0,
+      "fullCatalogPick": "LFM3 1.7B / Q5_K_M",
+      "fullCatalogParamB": 1.73,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q5_K_M",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 4,
+      "cores": 2,
+      "tau": 5,
+      "fullCatalogPick": "LFM3 1.7B / Q5_K_M",
+      "fullCatalogParamB": 1.73,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q5_K_M",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 4,
+      "cores": 2,
+      "tau": 10,
+      "fullCatalogPick": "LFM3 1.7B / Q5_K_M",
+      "fullCatalogParamB": 1.73,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q5_K_M",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 4,
+      "cores": 2,
+      "tau": 20,
+      "fullCatalogPick": "LFM3 1.7B / Q5_K_M",
+      "fullCatalogParamB": 1.73,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q5_K_M",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 6,
+      "cores": 1,
+      "tau": 0,
+      "fullCatalogPick": "LFM2.5 2.6B / Q5_K_M",
+      "fullCatalogParamB": 2.7,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 6,
+      "cores": 1,
+      "tau": 5,
+      "fullCatalogPick": "LFM2.5 2.6B / Q5_K_M",
+      "fullCatalogParamB": 2.7,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 6,
+      "cores": 1,
+      "tau": 10,
+      "fullCatalogPick": "LFM2.5 2.6B / Q5_K_M",
+      "fullCatalogParamB": 2.7,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 6,
+      "cores": 1,
+      "tau": 20,
+      "fullCatalogPick": "LFM2.5 2.6B / Q5_K_M",
+      "fullCatalogParamB": 2.7,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 6,
+      "cores": 2,
+      "tau": 0,
+      "fullCatalogPick": "LFM2.5 2.6B / Q5_K_M",
+      "fullCatalogParamB": 2.7,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 6,
+      "cores": 2,
+      "tau": 5,
+      "fullCatalogPick": "LFM2.5 2.6B / Q5_K_M",
+      "fullCatalogParamB": 2.7,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 6,
+      "cores": 2,
+      "tau": 10,
+      "fullCatalogPick": "LFM2.5 2.6B / Q5_K_M",
+      "fullCatalogParamB": 2.7,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 6,
+      "cores": 2,
+      "tau": 20,
+      "fullCatalogPick": "LFM2.5 2.6B / Q5_K_M",
+      "fullCatalogParamB": 2.7,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 8,
+      "cores": 1,
+      "tau": 0,
+      "fullCatalogPick": "Granite 4.2 3B / Q4_K_M",
+      "fullCatalogParamB": 3.66,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 8,
+      "cores": 1,
+      "tau": 5,
+      "fullCatalogPick": "Granite 4.2 3B / Q4_K_M",
+      "fullCatalogParamB": 3.66,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 8,
+      "cores": 1,
+      "tau": 10,
+      "fullCatalogPick": "Granite 4.2 3B / Q4_K_M",
+      "fullCatalogParamB": 3.66,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 8,
+      "cores": 1,
+      "tau": 20,
+      "fullCatalogPick": "Granite 4.2 3B / Q4_K_M",
+      "fullCatalogParamB": 3.66,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 8,
+      "cores": 2,
+      "tau": 0,
+      "fullCatalogPick": "Granite 4.2 3B / Q4_K_M",
+      "fullCatalogParamB": 3.66,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 8,
+      "cores": 2,
+      "tau": 5,
+      "fullCatalogPick": "Granite 4.2 3B / Q4_K_M",
+      "fullCatalogParamB": 3.66,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 8,
+      "cores": 2,
+      "tau": 10,
+      "fullCatalogPick": "Granite 4.2 3B / Q4_K_M",
+      "fullCatalogParamB": 3.66,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 8,
+      "cores": 2,
+      "tau": 20,
+      "fullCatalogPick": "Granite 4.2 3B / Q4_K_M",
+      "fullCatalogParamB": 3.66,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 10,
+      "cores": 1,
+      "tau": 0,
+      "fullCatalogPick": "Granite 4.2 3B / Q4_K_M",
+      "fullCatalogParamB": 3.66,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 10,
+      "cores": 1,
+      "tau": 5,
+      "fullCatalogPick": "Granite 4.2 3B / Q4_K_M",
+      "fullCatalogParamB": 3.66,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 10,
+      "cores": 1,
+      "tau": 10,
+      "fullCatalogPick": "Granite 4.2 3B / Q4_K_M",
+      "fullCatalogParamB": 3.66,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 10,
+      "cores": 1,
+      "tau": 20,
+      "fullCatalogPick": "Granite 4.2 3B / Q4_K_M",
+      "fullCatalogParamB": 3.66,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 10,
+      "cores": 2,
+      "tau": 0,
+      "fullCatalogPick": "Granite 4.2 3B / Q4_K_M",
+      "fullCatalogParamB": 3.66,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 10,
+      "cores": 2,
+      "tau": 5,
+      "fullCatalogPick": "Granite 4.2 3B / Q4_K_M",
+      "fullCatalogParamB": 3.66,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 10,
+      "cores": 2,
+      "tau": 10,
+      "fullCatalogPick": "Granite 4.2 3B / Q4_K_M",
+      "fullCatalogParamB": 3.66,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 10,
+      "cores": 2,
+      "tau": 20,
+      "fullCatalogPick": "Granite 4.2 3B / Q4_K_M",
+      "fullCatalogParamB": 3.66,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 12,
+      "cores": 1,
+      "tau": 0,
+      "fullCatalogPick": "Gemma 4 E2B / Q5_K_M",
+      "fullCatalogParamB": 5.12,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 12,
+      "cores": 1,
+      "tau": 5,
+      "fullCatalogPick": "Gemma 4 E2B / Q5_K_M",
+      "fullCatalogParamB": 5.12,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 12,
+      "cores": 1,
+      "tau": 10,
+      "fullCatalogPick": "Gemma 4 E2B / Q5_K_M",
+      "fullCatalogParamB": 5.12,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 12,
+      "cores": 1,
+      "tau": 20,
+      "fullCatalogPick": "Gemma 4 E2B / Q5_K_M",
+      "fullCatalogParamB": 5.12,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 12,
+      "cores": 2,
+      "tau": 0,
+      "fullCatalogPick": "Gemma 4 E2B / Q5_K_M",
+      "fullCatalogParamB": 5.12,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 12,
+      "cores": 2,
+      "tau": 5,
+      "fullCatalogPick": "Gemma 4 E2B / Q5_K_M",
+      "fullCatalogParamB": 5.12,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 12,
+      "cores": 2,
+      "tau": 10,
+      "fullCatalogPick": "Gemma 4 E2B / Q5_K_M",
+      "fullCatalogParamB": 5.12,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    },
+    {
+      "ram": 12,
+      "cores": 2,
+      "tau": 20,
+      "fullCatalogPick": "Gemma 4 E2B / Q5_K_M",
+      "fullCatalogParamB": 5.12,
+      "nexusSubsetPick": "Qwen 3 1.7B / Q8_0",
+      "nexusSubsetParamB": 1.7
+    }
+  ]
+}

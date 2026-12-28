@@ -14,6 +14,8 @@ export interface NexusUser {
 
 // --- Device Input (Nexus) ---
 export interface DeviceInput {
+  /** Registered device whose measured profile should be used (owner only). */
+  deviceId?: string;
   deviceName: string;
   ramGB: number;
   gpuInfo: string;
@@ -111,8 +113,22 @@ export interface AgentWorkflow {
 }
 
 // --- Agent Run Request ---
+// --- Task profile (optional: what the user will use the model for) ---
+export type TaskType = 'chat' | 'coding' | 'agents' | 'reasoning' | 'vision' | 'summarize' | 'offline' | 'embeddings';
+export type TaskPriority = 'quality' | 'balanced' | 'speed' | 'efficiency';
+export type TaskContext = 'short' | 'documents' | 'long';
+
+export interface TaskProfile {
+  types?: TaskType[];
+  priority?: TaskPriority;
+  context?: TaskContext;
+  /** Free text, e.g. "terminal coding agent with MCP tools, offline". Max 500 chars. */
+  notes?: string;
+}
+
 export interface AgentRunRequest {
   device: DeviceInput;
+  task?: TaskProfile;
   feedback?: string;
   previousMessages?: AgentMessage[];
 }

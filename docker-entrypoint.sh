@@ -147,6 +147,21 @@ else
     warn "Set SETUP_VENVS=gguf (or all) to auto-install on next restart."
 fi
 
+# -----------------------------------------------------------
+# Session-signing secret: use AUTH_SECRET if provided, otherwise generate one once
+# and persist it in the data volume (so logins survive restarts).
+# -----------------------------------------------------------
+if [ -z "${AUTH_SECRET:-}" ]; then
+    SECRET_FILE="/app/data/.auth_secret"
+    mkdir -p /app/data
+    if [ ! -s "$SECRET_FILE" ]; then
+        head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$SECRET_FILE"
+        chmod 600 "$SECRET_FILE"
+        info "Generated a new AUTH_SECRET (stored in the data volume)"
+    fi
+    export AUTH_SECRET="$(cat "$SECRET_FILE")"
+fi
+
 echo ""
 info "Starting Nexus on port ${PORT:-7777}..."
 

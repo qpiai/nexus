@@ -8,6 +8,10 @@ let serverModels = [];
 let downloadedModels = new Set();
 let downloadedModelsList = [];
 let chatMessages = [];
+let showAllModels = false;
+function toggleAllModels() { showAllModels = !showAllModels; renderServerModels(); }
+let currentChatId = null;
+let currentChatName = '';
 let currentAbort = null;
 let generating = false;
 let inferenceMode = 'local'; // 'local' or 'server'
@@ -25,7 +29,8 @@ function addTokenListener(fn) { _tokenListeners.push(fn); }
 function removeTokenListener(fn) { _tokenListeners = _tokenListeners.filter(f => f !== fn); }
 
 // Active download state — survives DOM rebuilds from page navigation
-let activeDownloadState = {}; // filename -> { downloaded, total, percent }
+let activeDownloadState = {}; // filename -> { downloaded, total, percent, speed, part, status }
+let localVisionModels = new Set(); // downloaded models whose vision add-on is on disk
 
 const $ = (id) => document.getElementById(id);
 
@@ -103,7 +108,7 @@ function friendlyError(msg) {
   if (msg.includes('CERT') || msg.includes('SSL') || msg.includes('self-signed'))
     return 'SSL error. Try http:// instead of https://';
   if (msg.includes('Invalid email') || msg.includes('Invalid password') || msg.includes('401'))
-    return 'Login failed. Try username "admin" with password "qpiai-nexus".';
+    return 'Login failed. Check your username and password.';
   if (msg.includes('not found') && (msg.includes('user') || msg.includes('User')))
     return 'User not found. Try username "admin" instead of email.';
   if (msg.includes('Timeout'))
@@ -117,7 +122,10 @@ function onConnected() {
   const dc = $('disconnectBtn'); if (dc) dc.style.display = 'inline-flex';
   refreshModels();
   fetchVisionModels();
-  showPage('models');
+  connToast('');
+  stopReconnectLoop();
+  // Only move on from the Connect page. Never pull someone out of a chat or a list they are already using.
+  if (document.querySelector('#page-connect.active')) showPage(downloadedModels.size ? 'chat-list' : 'models');
 }
 
 async function disconnectFromServer() {
@@ -129,8 +137,9 @@ async function disconnectFromServer() {
   currentServerUrl = '';
   const lf = $('loginFields'); if (lf) lf.style.display = 'block';
   const dc = $('disconnectBtn'); if (dc) dc.style.display = 'none';
-  $('connectBtn').innerHTML = '&#128274; Login &amp; Connect';
+  $('connectBtn').innerHTML = 'Connect';
   showMsg('Disconnected', 'info');
+  stopReconnectLoop();
   log('Disconnected');
   renderServerModels();
   restoreActiveDownloadUI();
@@ -148,12 +157,12 @@ async function connectToServer() {
   // Try saved token first (auto-reconnect from previous session)
   const config = await window.nexus.getConfig();
   if (config.authToken && config.deviceId) {
-    btn.innerHTML = '&#9679; Reconnecting...';
-    showMsg('Reconnecting...', 'info');
+    btn.innerHTML = 'Connecting…';
+    showMsg('Connecting…', 'info');
     try {
       const result = await window.nexus.registerDevice(url, null);
       log(`Reconnected: ${result.id}`);
-      showMsg('Reconnected!', 'success');
+      showMsg('Connected', 'success');
       onConnected();
       btn.disabled = false;
       btn.innerHTML = '&#10003; Connected';
@@ -168,13 +177,13 @@ async function connectToServer() {
   const email = $('loginEmail')?.value.trim();
   const password = $('loginPassword')?.value;
   if (!email || !password) {
-    showMsg('Enter email/username and password', 'error');
+    showMsg('Enter your username and password', 'error');
     btn.disabled = false;
-    btn.innerHTML = '&#128274; Login &amp; Connect';
+    btn.innerHTML = 'Connect';
     return;
   }
 
-  btn.innerHTML = '&#9679; Logging in...';
+  btn.innerHTML = 'Signing in…';
   showMsg('Authenticating...', 'info');
   log(`Logging in to ${url}...`);
 
@@ -182,10 +191,10 @@ async function connectToServer() {
     // Step 1: Login
     const loginResult = await window.nexus.loginToServer(url, email, password);
     log(`Logged in as ${loginResult.user?.name || email}`);
-    showMsg('Logged in! Registering device...', 'info');
+    showMsg('Signed in…', 'info');
 
     // Step 2: Register device with the user token
-    btn.innerHTML = '&#9679; Registering...';
+    btn.innerHTML = 'Almost there…';
     const result = await window.nexus.registerDevice(url, null);
     log(`Device registered: ${result.id}`);
     showMsg(`Connected as ${loginResult.user?.name || email}`, 'success');
@@ -196,7 +205,7 @@ async function connectToServer() {
     setStatus(false);
   } finally {
     btn.disabled = false;
-    btn.innerHTML = connected ? '&#10003; Connected' : '&#128274; Login &amp; Connect';
+    btn.innerHTML = connected ? '&#10003; Connected' : 'Connect';
   }
 }
 
@@ -230,36 +239,58 @@ function renderServerModels() {
     return;
   }
 
-  container.innerHTML = serverModels.map(m => {
+  // The recommended model first, then ones that fit, then tight, then too big.
+  // The server marks up to three picks for this device; show those first and fold the rest away.
+  const rank = { best: 0, safe: 1, tight: 2, too_big: 3 };
+  const order = (m) => (m.recommendation?.pick ?? 9) * 10 + (rank[m.recommendation?.verdict] ?? 1.5);
+  serverModels = [...serverModels].sort((a, b) => order(a) - order(b));
+  const hasPicks = serverModels.some(m => m.recommendation?.pick);
+  const visible = hasPicks && !showAllModels ? serverModels.filter(m => m.recommendation?.pick) : serverModels;
+  const hiddenCount = serverModels.length - visible.length;
+  container.innerHTML = (hasPicks ? `<div class="picks-head">Our top ${visible.filter(m => m.recommendation?.pick).length} for this device <span class="tip" title="Picked by the server from this device's measured memory. Every model is still available below.">&#9432;</span></div>` : '') + visible.map(m => {
+    const rec = m.recommendation;
     const isDownloaded = downloadedModels.has(m.file);
     const badgeClass = `badge-${m.method.toLowerCase()}`;
     const canChat = m.method === 'GGUF';
     const sizeMB = m.sizeMB || 0;
 
     let actions = `<span class="badge ${badgeClass}">${esc(m.method)}</span>`;
-    if (canChat && isDownloaded) {
+    const dl = activeDownloadState[m.file];
+    const serverVision = !!(m.vision || (m.method === 'GGUF' && m.isVLM));
+    const localVision = localVisionModels.has(m.file);
+    if (canChat && isDownloaded && !(dl && dl.part === 'vision')) {
       actions += `<span class="badge badge-local">Downloaded</span>`;
+      if (localVision) actions += `<span class="badge badge-vision" title="Attach a picture in chat">&#128065; Sees pictures</span>`;
       actions += `<button class="btn btn-sm btn-success" onclick="openChat('${esc(m.file)}', '${esc(m.name)}', '${esc(m.method)}', 'local')">Chat Local</button>`;
+      if (serverVision && !localVision) actions += `<button class="btn btn-sm btn-ghost" title="Download this model's vision add-on so it can see pictures" onclick="downloadModel('${esc(m.file)}', true)">&#128065; Add vision</button>`;
+    } else if (canChat && dl && dl.status === 'downloading') {
+      actions += `<button class="btn btn-sm btn-ghost" onclick="pauseDownload('${esc(m.file)}')">&#10074;&#10074; Pause</button>`;
+      actions += `<button class="btn btn-sm btn-ghost" onclick="cancelDownload('${esc(m.file)}')">&#10005; Cancel</button>`;
+    } else if (canChat && dl && dl.status === 'paused') {
+      actions += `<button class="btn btn-sm btn-primary" onclick="downloadModel('${esc(m.file)}', ${serverVision})">&#9654; Resume</button>`;
+      actions += `<button class="btn btn-sm btn-ghost" onclick="cancelDownload('${esc(m.file)}')">&#10005; Cancel</button>`;
     } else if (canChat) {
-      actions += `<button class="btn btn-sm btn-primary" id="dl-${esc(m.file)}" onclick="downloadModel('${esc(m.file)}')">&#11015; Download</button>`;
+      actions += `<button class="btn btn-sm btn-primary" id="dl-${esc(m.file)}" title="${serverVision ? 'Includes the vision add-on so it can see pictures' : ''}" onclick="downloadModel('${esc(m.file)}', ${serverVision})">&#11015; Download${serverVision ? ' + vision' : ''}</button>`;
     }
     if (canChat) {
       actions += `<button class="btn btn-sm btn-ghost" onclick="openChat('${esc(m.file)}', '${esc(m.name)}', '${esc(m.method)}', 'server')">&#9729; Server</button>`;
     }
 
+    const recBadge = rec ? `<span class="rec-badge rec-${esc(rec.verdict)}">${rec.verdict === 'best' ? '&#9733; ' : ''}${esc(rec.label)}</span>` : '';
     return `
-      <div class="model-row" id="model-${esc(m.file)}">
+      <div class="model-row${rec?.verdict === 'best' ? ' recommended' : rec?.pick ? ' alt-pick' : ''}${rec?.verdict === 'too_big' ? ' too-big' : ''}" id="model-${esc(m.file)}">
         <div class="model-info">
-          <div class="model-name">${esc(m.name)}</div>
+          <div class="model-name">${esc(m.name)} ${recBadge}</div>
           <div class="model-meta">${esc(m.method)} &middot; ${sizeMB} MB</div>
+          ${rec ? `<div class="rec-reason">${esc(rec.reason)}</div>` : ''}
         </div>
         <div class="model-actions">${actions}</div>
       </div>
-      <div id="progress-${esc(m.file)}" class="hidden progress-wrap">
+      <div id="progress-${esc(m.file)}" class="${dl ? '' : 'hidden '}progress-wrap">
         <div class="progress-bar"><div class="fill" id="fill-${esc(m.file)}" style="width:0%"></div></div>
         <div class="progress-text" id="ptext-${esc(m.file)}"></div>
       </div>`;
-  }).join('');
+  }).join('') + (hasPicks ? `<button class="btn btn-sm btn-ghost show-all" onclick="toggleAllModels()">${showAllModels ? 'Show only the top picks' : `Show all models (${hiddenCount} more)`}</button>` : '');
 }
 
 function restoreActiveDownloadUI() {
@@ -286,6 +317,14 @@ async function refreshDownloaded() {
     const models = await window.nexus.listDownloaded();
     downloadedModelsList = models;
     downloadedModels = new Set(models.map(m => m.name));
+    localVisionModels = new Set(models.filter(m => m.vision).map(m => m.name));
+    // Downloads paused earlier (or cut off when the app closed) can be resumed.
+    try {
+      const partial = await window.nexus.listPartial();
+      for (const [name, p] of Object.entries(partial || {})) {
+        if (!activeDownloadState[name]) activeDownloadState[name] = { downloaded: p.downloaded, total: 0, percent: 0, status: p.status };
+      }
+    } catch (_) {}
 
     const container = $('localModels');
     if (models.length === 0) {
@@ -298,7 +337,7 @@ async function refreshDownloaded() {
       container.innerHTML = models.map(m => `
         <div class="model-row">
           <div class="model-info">
-            <div class="model-name">${esc(m.name)}</div>
+            <div class="model-name">${esc(m.name)} ${m.loaded ? '<span class="badge badge-local" title="Loaded in memory now">&#9679; In memory</span>' : ''} ${m.vision ? '<span class="badge badge-vision">&#128065; Sees pictures</span>' : ''}</div>
             <div class="model-meta">${m.sizeMB} MB &middot; GGUF &middot; Ready</div>
           </div>
           <div class="model-actions">
@@ -378,32 +417,29 @@ function renderChatList() {
 }
 
 // ── Download ──
-async function downloadModel(filename) {
-  // Guard against duplicate downloads
-  if (activeDownloadState[filename]) return;
-
-  log(`Downloading: ${filename}`);
-  activeDownloadState[filename] = { downloaded: 0, total: 0, percent: 0 };
-
-  const dlBtn = document.getElementById(`dl-${filename}`);
-  const progressDiv = document.getElementById(`progress-${filename}`);
-  if (dlBtn) { dlBtn.disabled = true; dlBtn.textContent = '\u23F3'; }
-  if (progressDiv) progressDiv.classList.remove('hidden');
-
+async function downloadModel(filename, withVision = false) {
+  if (activeDownloadState[filename]?.status === 'downloading') return;
+  log(`Downloading: ${filename}${withVision ? ' + vision add-on' : ''}`);
+  activeDownloadState[filename] = { ...(activeDownloadState[filename] || { downloaded: 0, total: 0, percent: 0 }), status: 'downloading' };
+  renderServerModels(); restoreActiveDownloadUI();
   try {
-    await window.nexus.downloadModel(filename);
-    log(`Download complete: ${filename}`);
-    delete activeDownloadState[filename];
+    const r = await window.nexus.downloadModel(filename, { withVision });
+    if (r?.paused) { activeDownloadState[filename] = { ...activeDownloadState[filename], status: 'paused', speed: 0 }; log(`Paused: ${filename}`); }
+    else if (r?.cancelled) { delete activeDownloadState[filename]; log(`Cancelled: ${filename}`); }
+    else { delete activeDownloadState[filename]; log(`Download complete: ${filename}`); }
     await refreshDownloaded();
   } catch (e) {
-    log(`Download failed: ${e.message}`);
-    delete activeDownloadState[filename];
-    // Re-lookup button in case DOM was rebuilt
-    const retryBtn = document.getElementById(`dl-${filename}`);
-    if (retryBtn) { retryBtn.disabled = false; retryBtn.textContent = 'Retry'; }
+    log(`Download stopped: ${e.message} — press Resume to continue where it left off`);
+    activeDownloadState[filename] = { ...(activeDownloadState[filename] || {}), status: 'paused', speed: 0, error: e.message };
+    renderServerModels(); restoreActiveDownloadUI();
   }
-  const pd = document.getElementById(`progress-${filename}`);
-  if (pd) pd.classList.add('hidden');
+}
+
+async function pauseDownload(filename) { await window.nexus.pauseDownload(filename); }
+async function cancelDownload(filename) {
+  await window.nexus.cancelDownload(filename);
+  delete activeDownloadState[filename];
+  renderServerModels();
 }
 
 window.nexus.onDownloadProgress((data) => {
@@ -413,6 +449,9 @@ window.nexus.onDownloadProgress((data) => {
       downloaded: data.downloaded,
       total: data.total,
       percent: data.percent,
+      speed: data.speed,
+      part: data.part,
+      status: 'downloading',
     };
   }
   const fill = document.getElementById(`fill-${data.filename}`);
@@ -421,7 +460,10 @@ window.nexus.onDownloadProgress((data) => {
   if (text) {
     const dlMB = Math.round(data.downloaded / (1024 * 1024));
     const totalMB = Math.round(data.total / (1024 * 1024));
-    text.textContent = `${dlMB} MB / ${totalMB} MB (${data.percent}%)`;
+    const left = data.speed > 0 && data.total > 0 ? Math.round((data.total - data.downloaded) / data.speed) : 0;
+    const eta = left ? (left < 60 ? ` · ${left}s left` : ` · ${Math.round(left / 60)} min left`) : '';
+    const speed = data.speed ? ` · ${(data.speed / 1048576).toFixed(1)} MB/s` : '';
+    text.textContent = `${data.part === 'vision' ? 'Vision add-on: ' : ''}${dlMB} MB / ${totalMB} MB (${data.percent}%)${speed}${eta}`;
   }
 });
 
@@ -439,6 +481,7 @@ async function openChat(modelFile, modelName, method, mode) {
   currentChatMethod = method;
 
   $('chatModelName').textContent = modelName;
+  fillModelSelect(modelFile);
 
   const badge = $('chatModeBadge');
   if (mode === 'local') {
@@ -457,8 +500,10 @@ async function openChat(modelFile, modelName, method, mode) {
   clearChatImage();
 
   // Highlight image button for VLM models
-  const isVlm = modelName.toLowerCase().includes('vlm') || modelName.toLowerCase().includes('vision');
+  const sm = serverModels.find(x => x.file === modelFile);
+  const isVlm = mode === 'server' ? !!(sm && (sm.isVLM || sm.vision)) : localVisionModels.has(modelFile);
   $('chatImageBtn').classList.toggle('vlm-active', isVlm);
+  $('chatImageBtn').style.display = isVlm ? '' : 'none';
 
   // Hide pages, show chat
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
@@ -466,6 +511,9 @@ async function openChat(modelFile, modelName, method, mode) {
 
   $('chatMessages').innerHTML = '';
   chatMessages = [];
+  currentChatId = null;
+  currentChatName = modelName;
+  restoreLastChat().then(() => { if (chatMessages.length) appendSystemMsg('Restored your previous conversation.'); }).catch(() => {});
   chatReady = false;
   $('sendBtn').disabled = true;
 
@@ -482,8 +530,9 @@ async function openChat(modelFile, modelName, method, mode) {
     log(`Loading model: ${modelFile}...`);
 
     try {
-      await window.nexus.startLlamaServer(modelFile);
+      const started = await window.nexus.startLlamaServer(modelFile);
       log('Model loaded successfully');
+      if (started && started.vision) { $('chatImageBtn').style.display = ''; $('chatImageBtn').classList.add('vlm-active'); appendSystemMsg('This model can see pictures — attach one with the camera button.'); }
       chatReady = true;
       $('sendBtn').disabled = false;
       appendSystemMsg('Model loaded. Ready to chat!');
@@ -503,6 +552,64 @@ async function openChat(modelFile, modelName, method, mode) {
   }
 
   $('chatInput').focus();
+}
+
+// Fill the model switcher with every model on this computer (plus server models when connected).
+function fillModelSelect(current) {
+  const sel = $('chatModelSelect'); if (!sel) return;
+  const opts = [];
+  downloadedModels.forEach(n => opts.push({ v: `local|${n}`, t: n.replace(/\.gguf$/i, ''), g: 'On this computer' }));
+  serverModels.filter(m => m.method === 'GGUF').forEach(m => opts.push({ v: `server|${m.file}|${m.name}`, t: m.name, g: 'Server' }));
+  sel.innerHTML = opts.map(o => `<option value="${esc(o.v)}">${esc(o.t)}${o.g === 'Server' ? '  \u2601' : ''}</option>`).join('');
+  const cur = opts.find(o => o.v.split('|')[1] === current);
+  if (cur) sel.value = cur.v;
+}
+async function switchModel(v) {
+  const [mode, file, name] = String(v).split('|');
+  if (!file || file === currentChatModel || generating) { fillModelSelect(currentChatModel); return; }
+  await persistChat();
+  if (mode === 'local') { try { await window.nexus.stopLlamaServer(); } catch (_) {} }
+  openChat(file, name || file.replace(/\.gguf$/i, ''), 'GGUF', mode);
+}
+
+// ── Gentle reconnecting: quiet retries (2s, 4s … 30s), instantly when the network returns ──
+let _reconTimer = null, _reconDelay = 2000, _reconBusy = false;
+function connToast(text) { const t = $('connToast'); if (!t) return; t.textContent = text; t.style.display = text ? 'block' : 'none'; }
+function stopReconnectLoop() { clearTimeout(_reconTimer); _reconTimer = null; _reconDelay = 2000; connToast(''); }
+async function reconnectTry() {
+  if (connected || _reconBusy) return;
+  const cfg = await window.nexus.getConfig().catch(() => ({}));
+  if (!cfg.serverUrl || !cfg.authToken || !cfg.deviceId) return;   // nothing saved: the person connects by hand
+  _reconBusy = true;
+  try {
+    await Promise.race([window.nexus.registerDevice(cfg.serverUrl, null), new Promise((_, r) => setTimeout(() => r(new Error('Timeout')), 8000))]);
+    currentServerUrl = cfg.serverUrl.replace(/\/$/, '');
+    onConnected(); log('Back online');
+  } catch (e) {
+    if (/log in again|expired/i.test(e.message || '')) { connToast(''); showMsg('Sign in again to connect', 'info'); _reconBusy = false; return; }
+    connToast('Offline. Your downloaded models still work.');
+    _reconDelay = Math.min(_reconDelay * 2, 30000);
+    _reconTimer = setTimeout(reconnectTry, _reconDelay);
+  }
+  _reconBusy = false;
+}
+function startReconnectLoop() { if (_reconTimer || connected) return; _reconTimer = setTimeout(reconnectTry, 1500); }
+window.addEventListener('online', () => { if (!connected) { clearTimeout(_reconTimer); _reconTimer = null; _reconDelay = 2000; reconnectTry(); } });
+window.addEventListener('offline', () => { if (connected) { setStatus(false); connToast('Offline. Your downloaded models still work.'); startReconnectLoop(); } });
+
+// ── Pair from the link on the Devices page: {"url": "...", "token": "..."} or just the address ──
+async function pairFromLink() {
+  const raw = ($('pairInput').value || '').trim(); if (!raw) return;
+  let url = '', token = null;
+  try { const j = JSON.parse(raw); url = j.url || ''; token = j.token || null; } catch (_) { url = raw; }
+  try { const u = new URL(url); if (!/^https?:$/.test(u.protocol)) throw 0; } catch (_) { showMsg('That link doesn\'t look right', 'error'); return; }
+  url = url.replace(/\/$/, ''); $('serverUrl').value = url; currentServerUrl = url;
+  if (!token) { showMsg('Address filled in. Now sign in.', 'info'); return; }
+  showMsg('Pairing…', 'info');
+  try {
+    await window.nexus.registerDevice(url, token);
+    showMsg('Paired', 'success'); $('pairInput').value = ''; onConnected();
+  } catch (e) { showMsg(friendlyError(e.message), 'error'); }
 }
 
 function closeChat() {
@@ -578,6 +685,7 @@ async function sendChat() {
   const startTime = Date.now();
   let tokenCount = 0;
   let fullResponse = '';
+  let exact = null; // llama.cpp's own numbers (answer tokens, decode tok/s, prompt tokens)
 
   const isServer = $('chatModeBadge').textContent.includes('Server');
 
@@ -632,6 +740,7 @@ async function sendChat() {
           if (data === '[DONE]') break;
           try {
             const json = JSON.parse(data);
+            if (json.tokens_generated !== undefined) { exact = { tokens: json.tokens_generated, tps: json.tokens_per_sec, promptTokens: json.prompt_tokens }; continue; }
             const token = json.text || json.content;
             const type = json.type;
             if (token && type !== 'error') {
@@ -656,6 +765,8 @@ async function sendChat() {
           if (data === '__DONE__') {
             removeTokenListener(tokenHandler);
             resolve();
+          } else if (data.startsWith('__STATS__')) {
+            try { exact = JSON.parse(data.slice(9)); } catch (_) {}
           } else if (data.startsWith('__ERROR__')) {
             removeTokenListener(tokenHandler);
             reject(new Error(data.slice(9)));
@@ -674,6 +785,7 @@ async function sendChat() {
     }
 
     chatMessages[chatMessages.length - 1].content = fullResponse;
+    await persistChat();
 
   } catch (e) {
     if (e.name !== 'AbortError') {
@@ -685,9 +797,11 @@ async function sendChat() {
     setGenerating(false);
 
     const elapsed = (Date.now() - startTime) / 1000;
-    const tokPerSec = elapsed > 0 ? (tokenCount / elapsed).toFixed(1) : '0';
+    // Prefer llama.cpp's measurements: counting streamed pieces over wall time includes reading the prompt.
+    if (exact && exact.tokens >= 0) tokenCount = exact.tokens;
+    const tokPerSec = exact && exact.tps > 0 ? Number(exact.tps).toFixed(1) : (elapsed > 0 ? (tokenCount / elapsed).toFixed(1) : '0');
     if (tokenCount > 0) {
-      $('chatMetrics').textContent = `${tokenCount} tokens \u2022 ${tokPerSec} tok/s \u2022 ${elapsed.toFixed(1)}s`;
+      $('chatMetrics').textContent = `${tokenCount} tokens \u2022 ${tokPerSec} tok/s \u2022 ${elapsed.toFixed(1)}s${exact && exact.promptTokens ? ` \u2022 read ${exact.promptTokens}` : ''}`;
       try {
         window.nexus.reportInference({
           tokensPerSec: parseFloat(tokPerSec),
@@ -1096,6 +1210,10 @@ async function init() {
       }
     } catch (_) {}
 
+    // Show what is already on this computer right away; connecting happens quietly behind it.
+    await refreshDownloaded();
+    if (downloadedModels.size > 0) showPage('chat-list');
+
     const config = await window.nexus.getConfig();
     if (config.serverUrl) {
       $('serverUrl').value = config.serverUrl;
@@ -1104,25 +1222,27 @@ async function init() {
       // Auto-reconnect with saved device token
       if (config.deviceId && config.authToken) {
         log('Auto-reconnecting...');
-        showMsg('Reconnecting...', 'info');
+        showMsg('Connecting…', 'info');
         const btn = $('connectBtn');
         btn.disabled = true;
-        btn.innerHTML = '&#9679; Reconnecting...';
+        btn.innerHTML = 'Connecting…';
 
         try {
           await Promise.race([
             window.nexus.registerDevice(config.serverUrl, null),
             new Promise((_, rej) => setTimeout(() => rej(new Error('Timeout')), 10000)),
           ]);
-          showMsg('Reconnected!', 'success');
+          showMsg('Connected', 'success');
           onConnected();
           log('Reconnected to server');
         } catch (e) {
           log(`Auto-connect failed: ${e.message}`);
-          showMsg('Session expired \u2014 log in to reconnect', 'info');
+          startReconnectLoop();
+          showMsg('Sign in again to connect', 'info');
+          startReconnectLoop();
         } finally {
           btn.disabled = false;
-          btn.innerHTML = connected ? '&#10003; Connected' : '&#128274; Login &amp; Connect';
+          btn.innerHTML = connected ? '&#10003; Connected' : 'Connect';
         }
       }
     }
@@ -1175,3 +1295,101 @@ window.nexus.onDeployEvent((data) => {
 });
 
 init();
+
+
+// ── Persistent chat history ──
+async function persistChat() {
+  try {
+    const id = await window.nexus.chatSave({ id: currentChatId, model: currentChatModel, modelName: currentChatName, messages: chatMessages });
+    if (id) { currentChatId = id; refreshChatHistory(); }
+  } catch (e) { log(`Could not save chat: ${e.message}`); }
+}
+
+async function refreshChatHistory() {
+  const sel = $('chatHistory');
+  if (!sel) return;
+  const list = await window.nexus.chatList(currentChatModel);
+  sel.innerHTML = '<option value="">New conversation</option>' + list.map(c =>
+    `<option value="${esc(c.id)}"${c.id === currentChatId ? ' selected' : ''}>${esc(c.title)} (${c.count})</option>`).join('');
+  return list;
+}
+
+function renderStoredChat(chat) {
+  $('chatMessages').innerHTML = '';
+  chatMessages = chat.messages.map(m => ({ role: m.role, content: m.content }));
+  for (const m of chat.messages) appendBubble(m.role, m.hadImage ? `${m.content}\n[image not kept]` : m.content);
+}
+
+async function switchChat(id) {
+  if (generating) return;
+  if (!id) return newChat();
+  const chat = await window.nexus.chatGet(id);
+  if (!chat) return;
+  currentChatId = chat.id;
+  renderStoredChat(chat);
+}
+
+function newChat() {
+  if (generating) return;
+  currentChatId = null; chatMessages = [];
+  $('chatMessages').innerHTML = '';
+  appendSystemMsg('New conversation.');
+  refreshChatHistory();
+}
+
+async function deleteChat() {
+  if (generating || !currentChatId) return;
+  await window.nexus.chatDelete(currentChatId);
+  newChat();
+}
+
+/** Restore the latest conversation for this model when a chat opens. */
+async function restoreLastChat() {
+  const list = await refreshChatHistory();
+  if (list && list.length) await switchChat(list[0].id).then(() => refreshChatHistory());
+}
+
+
+// ── In-app update banner ──
+let _updateDismissed = '';
+function dismissUpdate() { const b = $('updateBanner'); if (b) b.style.display = 'none'; _updateDismissed = (window._lastUpdate && window._lastUpdate.version) || ''; }
+window.dismissUpdate = dismissUpdate;
+function renderUpdate(s) {
+  window._lastUpdate = s;
+  const b = $('updateBanner'); if (!b) return;
+  if (!s || (s.state === 'idle' && !s.version) || (s.state !== 'ready' && s.version === _updateDismissed)) { b.style.display = 'none'; return; }
+  b.style.display = 'flex';
+  const btn = $('updateBtn'), bar = $('updateBar');
+  btn.style.display = s.state === 'ready' ? '' : 'none';
+  bar.style.display = s.state === 'downloading' ? 'block' : 'none';
+  $('updateBarFill').style.width = Math.round((s.progress || 0) * 100) + '%';
+  $('updateTitle').textContent = s.state === 'ready' ? 'Ready to install' : s.state === 'error' ? 'Update didn\u2019t finish' : 'A new Nexus is coming';
+  $('updateText').textContent =
+    s.state === 'downloading' ? `Version ${s.version} \u00B7 ${Math.round((s.progress || 0) * 100)}%` :
+    s.state === 'ready' ? `Version ${s.version}. Your chats and models stay.` :
+    s.state === 'error' ? 'We\u2019ll try again soon.' : `Version ${s.version}`;
+}
+window.installUpdate = async () => {
+  const ok = await window.nexus.installUpdate();
+  if (!ok) log('Update could not be installed from this build (run the packaged app).');
+};
+window.nexus.onUpdateState(renderUpdate);
+window.nexus.getUpdateState().then(renderUpdate).catch(() => {});
+
+window.nexus.getAppVersion().then(v => { const el = $('appVersion'); if (el) el.textContent = 'v' + v; }).catch(() => {});
+
+
+// ── API sharing card ──
+function renderApiShare(s) {
+  const card = $('apiShareCard'); if (!card) return;
+  card.style.display = connected ? '' : 'none';
+  $('apiShareToggle').checked = !!s.on;
+  const badge = $('apiShareBadge');
+  const state = !s.on ? ['Off', 'badge-server'] : s.serving ? ['Answering a request', 'badge-local'] : s.lastError ? ['Waiting', 'badge-gptq'] : ['On \u2022 ready', 'badge-local'];
+  badge.textContent = state[0]; badge.className = `badge ${state[1]}`;
+  $('apiShareText').textContent = s.on && s.lastError ? s.lastError
+    : "Apps you build can call this device's model with a Nexus API key (OpenAI-compatible). Only the model you have loaded is shared, one request at a time, and only for keys that belong to your account. Turn it off any time.";
+}
+window.setApiShare = async (on) => renderApiShare(await window.nexus.setApiShare(on));
+window.nexus.onApiShareState(renderApiShare);
+setInterval(() => window.nexus.getApiShare().then(renderApiShare).catch(() => {}), 4000);

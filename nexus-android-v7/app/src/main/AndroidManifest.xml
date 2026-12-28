@@ -5,12 +5,18 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
+        android:name=".NexusApp"
         android:allowBackup="true"
-        android:label="QpiAI Nexus v7"
+        android:label="${appLabel}"
         android:icon="@mipmap/ic_launcher"
         android:usesCleartextTraffic="true"
         android:extractNativeLibs="true"
@@ -46,5 +52,35 @@
             android:name=".QRScanActivity"
             android:exported="false"
             android:screenOrientation="portrait" />
+
+        <activity android:name=".ActivityActivity" android:exported="false" android:screenOrientation="portrait" />
+        <activity android:name=".SettingsActivity" android:exported="false" android:screenOrientation="portrait" />
+        <activity android:name=".TranscriptActivity" android:exported="false" android:screenOrientation="portrait" />
+
+        <!-- Keeps the connection to your Nexus server alive while the app is closed (can be turned off in Settings). -->
+        <service
+            android:name=".ConnectionService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps this phone reachable by the user's own Nexus server for remote tests" />
+        </service>
+
+        <!-- Model downloads keep running with the screen off or the app closed (resumable). -->
+        <service
+            android:name=".models.ModelDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <!-- Remote evaluations requested by the user's own Nexus server, run on this phone's llama.cpp. -->
+        <service
+            android:name=".RemoteJobService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs on-device model evaluations requested by the user's own Nexus server" />
+        </service>
     </application>
 </manifest>

@@ -22,15 +22,10 @@
 ## 🚀 Quick Start
 
 ```bash
-# 1. Clone llama.cpp into the JNI source dir
-cd app/src/main/cpp
-git clone https://github.com/ggerganov/llama.cpp.git
-cd ../../../../..
-
-# 2. Build the debug APK
+# 1. Build the debug APK (CMake fetches the pinned llama.cpp)
 ./gradlew assembleDebug
 
-# 3. Install on a connected device
+# 2. Install on a connected device
 adb install app/build/outputs/apk/debug/app-debug.apk
 ```
 
@@ -119,7 +114,7 @@ From `AndroidManifest.xml`:
 
 ## 🧪 Troubleshooting
 
-- **`llama.cpp` not found during CMake** — re-run step 1 of Quick Start; the `cpp/llama.cpp/` directory must exist before `./gradlew`.
+- **llama.cpp fetch fails during CMake** — check network access to GitHub, or pass `-DNEXUS_LLAMA_CPP_SOURCE=/path/to/llama.cpp`.
 - **NDK version mismatch** — install `27.2.12479018` via Android Studio → SDK Manager → SDK Tools → NDK (side-by-side).
 - **Model downloads stuck** — check `server_url` in app settings; confirm the web platform is reachable from the phone's network.
 - **TFLite GPU delegate fails on emulator** — expected; emulators usually lack Vulkan. Test on a real device.
@@ -127,3 +122,9 @@ From `AndroidManifest.xml`:
 ---
 
 Part of [QpiAI Nexus](../README.md). Licensed under [Apache 2.0](../LICENSE).
+
+## llama.cpp version
+
+The native build fetches llama.cpp pinned to commit `cf24317b` (build b11972, same as the desktop app) via CMake
+FetchContent — no local checkout needed. To use a local tree: `-DNEXUS_LLAMA_CPP_SOURCE=/path/to/llama.cpp`.
+The app reports this build to the server so recommendations only include models it can load.

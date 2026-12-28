@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getUserFromRequest } from '@/lib/auth';
+import { markDevicesDirty } from '@/lib/device-store';
+import { revokeDevice } from '@/lib/revocation';
 
 export const dynamic = 'force-dynamic';
 
@@ -44,6 +46,9 @@ export async function POST(req: NextRequest) {
   }
 
   // Remove device from registry — its token will fail on next API call
+  // Deny-list first: the device's token must stop working even if the registry write below fails.
+  revokeDevice(deviceId);
+  markDevicesDirty();
   deviceRegistry.delete(deviceId);
 
   return NextResponse.json({

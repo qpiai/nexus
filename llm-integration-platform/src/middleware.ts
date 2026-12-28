@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyToken, COOKIE_NAME } from '@/lib/auth';
+import { deviceMayAccess } from '@/lib/device-access';
 
-const PUBLIC_PATHS = ['/login', '/api/auth', '/api/chat', '/api/quantization/download'];
+// /v1/* is the OpenAI-compatible gateway: it authenticates with Nexus API keys inside the route.
+const PUBLIC_PATHS = ['/login', '/api/auth', '/v1'];
 
 const PUBLIC_FILE_EXT = /\.(jpg|png|svg|ico|apk|AppImage|zip|gz|deb|exe|dmg|md)$/;
 
@@ -38,6 +40,10 @@ export async function middleware(request: NextRequest) {
     const host = request.headers.get('x-forwarded-host') || request.headers.get('host') || 'localhost:7777';
     const loginUrl = new URL('/login', `${proto}://${host}`);
     return NextResponse.redirect(loginUrl);
+  }
+
+  if (user.type === 'device' && !deviceMayAccess(pathname)) {
+    return NextResponse.json({ error: 'Device tokens cannot access this route' }, { status: 403 });
   }
 
   return NextResponse.next();

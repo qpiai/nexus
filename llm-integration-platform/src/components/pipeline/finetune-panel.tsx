@@ -10,7 +10,7 @@ import { NexusSelect } from '@/components/ui/nexus-select';
 import {
   Sparkles, Play, Loader2, CheckCircle2, AlertCircle,
   ArrowRight, RotateCcw, Upload, Database, Cpu, Settings2,
-  Layers, Brain, ChevronDown, ChevronUp, Rocket, Zap, Square, Wand2,
+  Layers, Brain, ChevronDown, ChevronUp, Rocket, Zap, Square, Wand2, Check, Eye, TriangleAlert, Compass,
 } from 'lucide-react';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 import { SUPPORTED_MODELS, FINETUNE_TYPES, POPULAR_DATASETS, FINETUNE_DEFAULTS, TRAINING_MODES, GRPO_REWARD_TYPES, VLM_DATASETS, VLM_FINETUNE_DEFAULTS } from '@/lib/constants';
@@ -19,7 +19,11 @@ import { useNotifications } from '@/components/notifications';
 import { confettiMedium } from '@/lib/confetti';
 import { ProgressRing } from '@/components/ui/progress-ring';
 import { AnimatedCheck } from '@/components/ui/animated-check';
-import { SyntheticDataEditor } from '@/components/pipeline/synthetic-data-editor';
+import { SyntheticDataEditor, type StudioSaveOptions } from '@/components/pipeline/synthetic-data-editor';
+import { InfoTip } from '@/components/ui/info-tip';
+import { Tour, useFirstVisit, type TourStep } from '@/components/ui/tour';
+import { createSSEParser } from '@/lib/dataset-studio';
+import type { SyntheticSample, SyntheticFormat } from '@/lib/types';
 
 interface LogEntry {
   type: string;
@@ -31,6 +35,14 @@ interface LossPoint {
   step: number;
   loss: number;
 }
+
+const FT_TOUR: TourStep[] = [
+  { target: '[data-tour="ft-steps"]', title: 'Three simple steps', body: 'Teaching a model takes three steps. Each box turns green when it is done, and you can click one to jump to it.' },
+  { target: '[data-tour="ft-model"]', title: '1 · Pick a model', body: 'Choose the AI you want to improve. Not sure? A smaller model trains faster and is a great place to start.' },
+  { target: '[data-tour="ft-data"]', title: '2 · Add your data', body: 'These are examples of the answers you want. Press “Write with AI”, describe a topic, and we create them for you — or upload your own file.' },
+  { target: '[data-tour="ft-recipe"]', title: '3 · The recipe', body: 'We already chose a safe, well-tested recipe. You can open this to change it, but most people never need to.' },
+  { target: '[data-tour="ft-start"]', title: 'Press Start', body: 'This bar always tells you what is missing. When everything is ready, press Start training — it keeps running even if you leave the page.' },
+];
 
 interface FinetunePanelProps {
   onSwitchTab?: (tab: string) => void;
@@ -86,6 +98,11 @@ export function FinetunePanel({ onSwitchTab }: FinetunePanelProps) {
 
   // Synthetic data editor
   const [showSyntheticEditor, setShowSyntheticEditor] = useState(false);
+  const [studioInitial, setStudioInitial] = useState<{ samples: SyntheticSample[]; format: SyntheticFormat; name?: string } | undefined>(undefined);
+  const [showRecipe, setShowRecipe] = useState(false);
+  const [engine, setEngine] = useState<{ ready: boolean; gpu: boolean; gpuName?: string; engine: string | null; message: string } | null>(null);
+  const [flashStep, setFlashStep] = useState<string | null>(null);
+  const [tourRun, setTourRun] = useFirstVisit('finetune');
 
   useEffect(() => {
     const storedRec = sessionStorage.getItem('nexus-recommendation');
@@ -96,6 +113,10 @@ export function FinetunePanel({ onSwitchTab }: FinetunePanelProps) {
         setSelectedModel(match.repoId);
       }
     }
+  }, []);
+
+  useEffect(() => {
+    fetch('/api/finetune/engine').then(r => (r.ok ? r.json() : null)).then(d => { if (d) setEngine(d); }).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -208,6 +229,7 @@ export function FinetunePanel({ onSwitchTab }: FinetunePanelProps) {
     setError(null);
     const model = SUPPORTED_MODELS.find(m => m.repoId === repoId);
     const vlm = model?.modelType === 'VLM';
+    const kindChanged = vlm !== isVLM;
     setIsVLM(vlm);
     if (vlm) {
       setBatchSize(VLM_FINETUNE_DEFAULTS.batchSize);
@@ -215,16 +237,17 @@ export function FinetunePanel({ onSwitchTab }: FinetunePanelProps) {
       setMaxSeqLength(VLM_FINETUNE_DEFAULTS.maxSeqLength);
       setMaxSamples(VLM_FINETUNE_DEFAULTS.maxSamples);
       setLoraAlpha(VLM_FINETUNE_DEFAULTS.loraAlpha);
-      setSelectedDataset('');
     } else {
       setBatchSize(FINETUNE_DEFAULTS.batchSize);
       setLearningRate(FINETUNE_DEFAULTS.learningRate);
       setMaxSeqLength(FINETUNE_DEFAULTS.maxSeqLength);
       setLoraAlpha(FINETUNE_DEFAULTS.loraAlpha);
       setMaxSamples(0);
-      setSelectedDataset('');
     }
-  }, []);
+    // Only forget the chosen dataset when switching between text and vision models (their datasets differ).
+    // Before, picking any model wiped a dataset that had just been saved, so "Start" stayed disabled.
+    if (kindChanged) setSelectedDataset('');
+  }, [isVLM]);
 
   const fetchHFMetadata = useCallback(async () => {
     if (!hfDatasetId || !hfDatasetId.includes('/')) return;
@@ -239,8 +262,9 @@ export function FinetunePanel({ onSwitchTab }: FinetunePanelProps) {
     finally { setHfLoading(false); }
   }, [hfDatasetId]);
 
-  const startFinetuning = useCallback(() => {
-    if (!selectedModel || !selectedDataset) return;
+  const startFinetuning = useCallback((datasetOverride?: unknown) => {
+    const chosenDataset = typeof datasetOverride === 'string' ? datasetOverride : selectedDataset;
+    if (!selectedModel || !chosenDataset) return;
 
     setRunning(true);
     setDone(false);
@@ -255,7 +279,7 @@ export function FinetunePanel({ onSwitchTab }: FinetunePanelProps) {
     const modeLabel = trainingMode === 'grpo' ? 'GRPO' : 'SFT';
     addNotification('info', 'Finetuning Started', `${modeLabel} training ${modelName} with ${finetuneType.toUpperCase()}`);
 
-    const effectiveDataset = (selectedDataset === 'huggingface' && hfDatasetId) ? 'huggingface' : selectedDataset;
+    const effectiveDataset = (chosenDataset === 'huggingface' && hfDatasetId) ? 'huggingface' : chosenDataset;
 
     fetch('/api/finetune/run', {
       method: 'POST',
@@ -278,7 +302,7 @@ export function FinetunePanel({ onSwitchTab }: FinetunePanelProps) {
           grpoBeta,
           isVLM,
           maxSamples: isVLM ? maxSamples : 0,
-          hfDatasetId: selectedDataset === 'huggingface' ? hfDatasetId : '',
+          hfDatasetId: chosenDataset === 'huggingface' ? hfDatasetId : '',
         },
       }),
     }).then(async (res) => {
@@ -295,60 +319,47 @@ export function FinetunePanel({ onSwitchTab }: FinetunePanelProps) {
 
       const reader = res.body?.getReader();
       const decoder = new TextDecoder();
-      let buffer = '';
+      // One parser keeps each event's lines together even when a network chunk ends in the middle of one.
+      const parser = createSSEParser((eventType, raw) => {
+        const data = raw as Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+        if (eventType === 'progress') {
+          setLogs(prev => [...prev, { type: 'progress', message: data.message, progress: data.progress }]);
+          if (data.progress) setProgress(data.progress);
+        } else if (eventType === 'loss') {
+          setLogs(prev => [...prev, { type: 'loss', message: data.message, progress: data.progress }]);
+          if (data.progress) setProgress(data.progress);
+          if (data.loss !== undefined && data.step !== undefined) {
+            setLossData(prev => [...prev, { step: data.step, loss: data.loss }]);
+          }
+        } else if (eventType === 'complete') {
+          setLogs(prev => [...prev, { type: 'complete', message: data.message, progress: 1.0 }]);
+          setProgress(1.0);
+          setDone(true);
+          if (data.output_dir) setOutputDir(data.output_dir);
+          setFinalResult(data);
+          addNotification('success', 'Finetuning Complete', data.message || 'Model training finished successfully');
+          confettiMedium();
+        } else if (eventType === 'error') {
+          setLogs(prev => [...prev, { type: 'error', message: data.message }]);
+          setError(data.message);
+          addNotification('error', 'Finetuning Error', data.message);
+        } else if (eventType === 'warning') {
+          setLogs(prev => [...prev, { type: 'warning', message: data.message }]);
+        } else if (eventType === 'log') {
+          setLogs(prev => [...prev, { type: 'log', message: data.message }]);
+        } else if (eventType === 'info') {
+          setLogs(prev => [...prev, { type: 'info', message: data.message || `Starting finetuning: ${data.model}` }]);
+        } else if (eventType === 'done') {
+          setRunning(false);
+        }
+      });
 
       while (reader) {
         const { done: streamDone, value } = await reader.read();
         if (streamDone) break;
-        buffer += decoder.decode(value, { stream: true });
-
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-
-        let eventType = '';
-        for (const line of lines) {
-          if (line.startsWith('event: ')) {
-            eventType = line.slice(7);
-          } else if (line.startsWith('data: ')) {
-            try {
-              const data = JSON.parse(line.slice(6));
-
-              if (eventType === 'progress') {
-                setLogs(prev => [...prev, { type: 'progress', message: data.message, progress: data.progress }]);
-                if (data.progress) setProgress(data.progress);
-              } else if (eventType === 'loss') {
-                setLogs(prev => [...prev, { type: 'loss', message: data.message, progress: data.progress }]);
-                if (data.progress) setProgress(data.progress);
-                if (data.loss !== undefined && data.step !== undefined) {
-                  setLossData(prev => [...prev, { step: data.step, loss: data.loss }]);
-                }
-              } else if (eventType === 'complete') {
-                setLogs(prev => [...prev, { type: 'complete', message: data.message, progress: 1.0 }]);
-                setProgress(1.0);
-                setDone(true);
-                if (data.output_dir) setOutputDir(data.output_dir);
-                setFinalResult(data);
-                addNotification('success', 'Finetuning Complete', data.message || 'Model training finished successfully');
-                confettiMedium();
-              } else if (eventType === 'error') {
-                setLogs(prev => [...prev, { type: 'error', message: data.message }]);
-                setError(data.message);
-                addNotification('error', 'Finetuning Error', data.message);
-              } else if (eventType === 'warning') {
-                setLogs(prev => [...prev, { type: 'warning', message: data.message }]);
-              } else if (eventType === 'log') {
-                setLogs(prev => [...prev, { type: 'log', message: data.message }]);
-              } else if (eventType === 'info') {
-                setLogs(prev => [...prev, { type: 'info', message: data.message || `Starting finetuning: ${data.model}` }]);
-              } else if (eventType === 'done') {
-                setRunning(false);
-              }
-            } catch {
-              // skip
-            }
-          }
-        }
+        parser.push(decoder.decode(value, { stream: true }));
       }
+      parser.end();
       setRunning(false);
     }).catch((err) => {
       setError(err.message);
@@ -370,6 +381,43 @@ export function FinetunePanel({ onSwitchTab }: FinetunePanelProps) {
       // ignore
     }
   }, [addNotification]);
+
+  const scrollToStep = (id: string) => {
+    document.getElementById(`ft-step-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    setFlashStep(id);
+    setTimeout(() => setFlashStep(null), 1800);
+  };
+
+  /** "Save" and "Save & start training" in the Dataset Studio. */
+  const handleStudioSave = (datasetPath: string, name: string, format: string, samples: number, opts: StudioSaveOptions) => {
+    setUploadedDatasets(prev => [...prev.filter(d => d.id !== datasetPath), { id: datasetPath, name, format, samples }]);
+    setSelectedDataset(datasetPath);
+    setShowSyntheticEditor(false);
+    setStudioInitial(undefined);
+    if (!opts.train) return;
+    if (selectedModel) {
+      startFinetuning(datasetPath);
+    } else {
+      addNotification('info', 'Dataset saved', 'One more step: pick the model to train, then press Start training.');
+      setTimeout(() => scrollToStep('model'), 150);
+    }
+  };
+
+  const openStudio = async (datasetId?: string) => {
+    setStudioInitial(undefined);
+    if (datasetId) {
+      try {
+        const res = await fetch(`/api/finetune/dataset-content?path=${encodeURIComponent(datasetId)}`);
+        const body = await res.json();
+        if (!res.ok) throw new Error(body.error || 'Could not open this dataset');
+        setStudioInitial({ samples: body.samples, format: body.format, name: body.name });
+      } catch (e) {
+        addNotification('error', 'Could not open dataset', (e as Error).message);
+        return;
+      }
+    }
+    setShowSyntheticEditor(true);
+  };
 
   const goToQuantize = () => {
     if (onSwitchTab) {
@@ -406,88 +454,87 @@ export function FinetunePanel({ onSwitchTab }: FinetunePanelProps) {
       tags: [m.family, m.modelType],
     }));
 
+  const isLocalDataset = !!selectedDataset && (selectedDataset.startsWith('/') || selectedDataset.includes('/output/'));
+  const datasetLabel = selectedDataset
+    ? (uploadedDatasets.find(d => d.id === selectedDataset)?.name
+      || POPULAR_DATASETS.find(d => d.id === selectedDataset)?.name
+      || selectedDataset.split('/').pop()?.replace(/\.jsonl?$/, '')
+      || 'Custom')
+    : null;
+  const datasetCount = uploadedDatasets.find(d => d.id === selectedDataset)?.samples;
+  const nextStep: { id: string; text: string } | null = !selectedModel
+    ? { id: 'model', text: 'Pick a model to teach' }
+    : !selectedDataset
+      ? { id: 'data', text: 'Add your training data' }
+      : (selectedDataset === 'huggingface' && !(hfDatasetId && hfDatasetId.includes('/')))
+        ? { id: 'data', text: 'Enter the dataset name (owner/name)' }
+        : null;
+  const flash = (id: string) => (flashStep === id ? 'ring-2 ring-primary/70 shadow-lg shadow-primary/20' : '');
+
   const canStart = selectedModel && selectedDataset && !running &&
     (selectedDataset !== 'huggingface' || (hfDatasetId && hfDatasetId.includes('/')));
 
   return (
     <div className="px-4 py-6 md:px-6 md:py-8 lg:px-8 space-y-6 md:space-y-8 page-container">
-      {/* Summary Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 md:gap-5">
-        <Card className="animate-fade-in-up stagger-1 relative overflow-hidden">
-          <div className="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-violet-500 via-violet-500/60 to-transparent" />
-          <CardContent className="p-6 md:p-7">
-            <div className="flex flex-col items-center text-center">
-              <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-violet-500/20 to-violet-500/5 flex items-center justify-center shadow-sm shadow-violet-500/10 mb-3">
-                <Brain className="h-5 w-5 text-violet-400" />
-              </div>
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Model</p>
-              <p className="text-sm font-bold tracking-tight mt-1 truncate max-w-full">
-                {selectedModelInfo?.name || 'Not Selected'}
-              </p>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="animate-fade-in-up stagger-2 relative overflow-hidden">
-          <div className="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-emerald-500 via-emerald-500/60 to-transparent" />
-          <CardContent className="p-6 md:p-7">
-            <div className="flex flex-col items-center text-center">
-              <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-emerald-500/20 to-emerald-500/5 flex items-center justify-center shadow-sm shadow-emerald-500/10 mb-3">
-                <Sparkles className="h-5 w-5 text-emerald-400" />
-              </div>
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Method</p>
-              <p className="text-sm font-bold tracking-tight mt-1">{modeInfo?.name || 'SFT'} + {ftTypeInfo?.name || 'QLoRA'}</p>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="animate-fade-in-up stagger-3 relative overflow-hidden">
-          <div className="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-primary via-primary/60 to-transparent" />
-          <CardContent className="p-6 md:p-7">
-            <div className="flex flex-col items-center text-center">
-              <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-primary/20 to-primary/5 flex items-center justify-center shadow-sm shadow-primary/10 mb-3">
-                <Database className="h-5 w-5 text-primary" />
-              </div>
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Dataset</p>
-              <p className="text-sm font-bold tracking-tight mt-1 truncate max-w-full">
-                {selectedDataset ? (POPULAR_DATASETS.find(d => d.id === selectedDataset)?.name || 'Custom') : 'Not Selected'}
-              </p>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="animate-fade-in-up stagger-4 relative overflow-hidden">
-          <div className="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-amber-500 via-amber-500/60 to-transparent" />
-          <CardContent className="p-6 md:p-7">
-            <div className="flex flex-col items-center text-center">
-              <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-amber-500/20 to-amber-500/5 flex items-center justify-center shadow-sm shadow-amber-500/10 mb-3">
-                <Zap className="h-5 w-5 text-amber-400" />
-              </div>
-              <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Status</p>
-              <p className="text-sm font-bold tracking-tight mt-1">
-                {done ? <span className="text-emerald-400">Complete</span> :
-                 running ? <span className="text-primary">{Math.round(progress * 100)}%</span> :
-                 error ? <span className="text-red-400">Error</span> :
-                 'Ready'}
-              </p>
-            </div>
-          </CardContent>
-        </Card>
+      <Tour id="finetune" steps={FT_TOUR} run={tourRun} onClose={() => setTourRun(false)} />
+      <div className="flex justify-end">
+        <button onClick={() => setTourRun(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 px-3 py-1.5 text-xs hover:bg-white/5"><Compass className="h-3.5 w-3.5 text-primary" />Take the tour</button>
       </div>
+
+      {/* Engine notice */}
+      {engine && !engine.ready && (
+        <div role="alert" className="flex items-start gap-3 rounded-2xl border border-red-500/30 bg-red-500/10 p-4">
+          <TriangleAlert className="mt-0.5 h-5 w-5 shrink-0 text-red-400" />
+          <div>
+            <p className="text-sm font-semibold text-red-300">Training can&apos;t run on this server yet</p>
+            <p className="text-xs text-muted-foreground">{engine.message}</p>
+          </div>
+        </div>
+      )}
+      {engine && engine.ready && !engine.gpu && (
+        <div className="flex items-start gap-3 rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4">
+          <TriangleAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-400" />
+          <p className="text-xs text-amber-100/90">{engine.message}</p>
+        </div>
+      )}
+
+      {/* Your journey */}
+      <nav data-tour="ft-steps" aria-label="Finetuning steps" className="grid grid-cols-1 gap-2 sm:grid-cols-3 sm:gap-3">
+        {[
+          { id: 'model', n: 1, title: 'Pick a model', sub: selectedModelInfo?.name || 'Choose what to teach', ok: !!selectedModel, Icon: Brain },
+          { id: 'data', n: 2, title: 'Add your data', sub: datasetLabel ? `${datasetLabel}${datasetCount ? ` · ${datasetCount} examples` : ''}` : 'Create or upload examples', ok: !!selectedDataset, Icon: Database },
+          { id: 'train', n: 3, title: 'Train', sub: done ? 'Finished' : running ? `Training… ${Math.round(progress * 100)}%` : error ? 'Needs attention' : 'Press Start training', ok: done, Icon: Rocket },
+        ].map(st => {
+          const active = running && st.id === 'train';
+          return (
+            <button key={st.id} onClick={() => scrollToStep(st.id === 'train' ? 'start' : st.id)} aria-label={`Step ${st.n}: ${st.title}`}
+              className={`group flex items-center gap-3 rounded-2xl border p-3.5 text-left transition-all ${st.ok ? 'border-emerald-500/30 bg-emerald-500/[0.06]' : active ? 'border-primary/40 bg-primary/[0.07]' : 'border-white/[0.08] hover:border-white/20 hover:bg-white/[0.03]'}`}>
+              <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-sm font-bold ${st.ok ? 'bg-emerald-500/20 text-emerald-300' : active ? 'bg-primary/20 text-primary' : 'bg-white/[0.06] text-muted-foreground'}`}>
+                {st.ok ? <Check className="h-5 w-5" /> : active ? <Loader2 className="h-4 w-4 animate-spin" /> : st.n}
+              </span>
+              <span className="min-w-0">
+                <span className="block text-sm font-semibold">{st.title}</span>
+                <span className="block truncate text-xs text-muted-foreground">{st.sub}</span>
+              </span>
+            </button>
+          );
+        })}
+      </nav>
 
       {/* Configuration + Progress Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-4 md:gap-5">
         {/* Left: Configuration */}
         <div className="lg:col-span-2 space-y-4 md:space-y-5">
           {/* Model Selection */}
-          <Card className="animate-fade-in-up relative overflow-hidden">
+          <Card data-tour="ft-model" id="ft-step-model" className={`animate-fade-in-up relative overflow-hidden transition-shadow ${flash('model')}`}>
             <div className="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-violet-500 via-violet-500/60 to-transparent" />
             <CardHeader className="border-b border-white/[0.06]">
               <CardTitle className="text-sm flex items-center gap-2">
                 <div className="h-7 w-7 rounded-lg bg-violet-500/10 flex items-center justify-center">
                   <Cpu className="h-3.5 w-3.5 text-violet-400" />
                 </div>
-                Model
+                1 · Pick a model
+                <InfoTip text="This is the AI you will teach. Smaller models train faster; bigger ones can learn more. If you're unsure, start small." />
               </CardTitle>
             </CardHeader>
             <CardContent className="p-6 md:p-7 pt-6 space-y-4">
@@ -520,6 +567,134 @@ export function FinetunePanel({ onSwitchTab }: FinetunePanelProps) {
             </CardContent>
           </Card>
 
+          {/* Dataset Selection */}
+          <Card data-tour="ft-data" id="ft-step-data" className={`animate-fade-in-up stagger-3 relative overflow-hidden transition-shadow ${flash('data')}`}>
+            <div className="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-primary via-primary/60 to-transparent" />
+            <CardHeader className="border-b border-white/[0.06]">
+              <CardTitle className="text-sm flex items-center gap-2">
+                <div className="h-7 w-7 rounded-lg bg-primary/10 flex items-center justify-center">
+                  <Database className="h-3.5 w-3.5 text-primary" />
+                </div>
+                2 · Add your data
+                <InfoTip text="These are the examples your model learns from: questions with the answers you want. Let the AI write them for you, upload your own file, or use a ready-made set." />
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="p-6 md:p-7 pt-6 space-y-4">
+              <div>
+                <label className="text-[10px] font-semibold text-muted-foreground mb-2.5 block uppercase tracking-wider">Training Dataset</label>
+                <NexusSelect
+                  value={selectedDataset}
+                  onChange={v => setSelectedDataset(v)}
+                  icon={<Database className="h-4 w-4" />}
+                  placeholder="Select a dataset"
+                  maxHeight={280}
+                  options={allDatasetOptions}
+                  disabled={running}
+                />
+              </div>
+              {/* HuggingFace Dataset ID input — shown when 'huggingface' selected */}
+              {selectedDataset === 'huggingface' && (
+                <div className="space-y-2.5">
+                  <label className="text-[10px] font-semibold text-muted-foreground mb-2.5 block uppercase tracking-wider">HuggingFace Dataset ID</label>
+                  <Input
+                    placeholder="e.g. HuggingFaceH4/ultrachat_200k"
+                    value={hfDatasetId}
+                    onChange={(e) => setHfDatasetId(e.target.value)}
+                    onBlur={() => fetchHFMetadata()}
+                    disabled={running}
+                    className="h-10"
+                  />
+                  {hfLoading && <p className="text-xs text-muted-foreground flex items-center gap-1.5"><Loader2 className="h-3 w-3 animate-spin" /> Fetching dataset info...</p>}
+                  {hfError && <p className="text-xs text-red-400">{hfError}</p>}
+                  {hfMeta && (
+                    <div className="text-xs text-muted-foreground p-3 rounded-xl bg-accent/30 border border-white/[0.06] space-y-1">
+                      <p className="font-semibold text-foreground">{hfMeta.id}</p>
+                      {hfMeta.description && <p className="line-clamp-2">{hfMeta.description.slice(0, 150)}</p>}
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span>{hfMeta.downloads.toLocaleString()} downloads</span>
+                        {hfMeta.hasImages && <Badge variant="outline" className="text-[9px] px-1.5 py-0 text-violet-400 border-violet-500/30">Has Images</Badge>}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Max Samples — shown for VLM models */}
+              {isVLM && selectedDataset && selectedDataset !== 'custom' && (
+                <div>
+                  <label className="text-[10px] font-semibold text-muted-foreground mb-2.5 block uppercase tracking-wider">
+                    Max Samples
+                    <span className="text-muted-foreground/50 normal-case tracking-normal ml-1 font-normal">0 = use all</span>
+                  </label>
+                  <Input
+                    type="number"
+                    value={maxSamples}
+                    onChange={(e) => setMaxSamples(Number(e.target.value))}
+                    min={0}
+                    disabled={running}
+                    className="h-10"
+                  />
+                </div>
+              )}
+
+              {isLocalDataset && (
+                <div className="flex items-center gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/[0.06] p-3">
+                  <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-400" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-semibold">{datasetLabel}</p>
+                    <p className="text-xs text-muted-foreground">{datasetCount ? `${datasetCount} examples · ` : ''}ready to train on</p>
+                  </div>
+                  <Button size="sm" variant="outline" onClick={() => openStudio(selectedDataset)} disabled={running}>
+                    <Eye className="mr-1.5 h-3.5 w-3.5" /> View &amp; edit
+                  </Button>
+                </div>
+              )}
+
+              <div>
+                <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Or make your own</p>
+                <input ref={fileInputRef} type="file" accept=".json,.jsonl" onChange={handleUploadDataset} className="hidden" disabled={running} />
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button onClick={() => openStudio()} disabled={running}
+                    className="flex flex-col items-start gap-1 rounded-xl border border-violet-500/25 bg-violet-500/[0.06] p-3.5 text-left transition-all hover:border-violet-400/50 hover:bg-violet-500/10 disabled:opacity-50">
+                    <Wand2 className="h-5 w-5 text-violet-300" />
+                    <span className="text-sm font-semibold">Write with AI</span>
+                    <span className="text-[11px] leading-snug text-muted-foreground">Describe a topic — we create the examples</span>
+                  </button>
+                  <button onClick={() => fileInputRef.current?.click()} disabled={running || uploading}
+                    className="flex flex-col items-start gap-1 rounded-xl border border-white/[0.09] p-3.5 text-left transition-all hover:border-white/25 hover:bg-white/[0.03] disabled:opacity-50">
+                    {uploading ? <Loader2 className="h-5 w-5 animate-spin" /> : <Upload className="h-5 w-5 text-muted-foreground" />}
+                    <span className="text-sm font-semibold">{uploading ? 'Uploading…' : 'Upload a file'}</span>
+                    <span className="text-[11px] leading-snug text-muted-foreground">.json or .jsonl you already have</span>
+                  </button>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Dataset Studio (full-screen) */}
+          {showSyntheticEditor && (
+            <SyntheticDataEditor
+              key={studioInitial?.name ?? 'new'}
+              initial={studioInitial}
+              trainBlocker={!selectedModel ? 'You\u2019ll pick a model next' : undefined}
+              onSave={handleStudioSave}
+              onClose={() => { setShowSyntheticEditor(false); setStudioInitial(undefined); }}
+            />
+          )}
+
+          {/* How should it learn? (collapsed by default: sensible defaults are already chosen) */}
+          <Card data-tour="ft-recipe" className="animate-fade-in-up stagger-4 relative overflow-hidden">
+            <div className="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-cyan-500 via-cyan-500/60 to-transparent" />
+            <button onClick={() => setShowRecipe(v => !v)} aria-expanded={showRecipe} className="flex w-full items-center gap-3 p-5 text-left">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-cyan-500/10"><Zap className="h-4 w-4 text-cyan-400" /></div>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold">3 · How should it learn?</p>
+                <p className="truncate text-xs text-muted-foreground">We picked a safe recipe: {modeInfo?.name || 'SFT'} + {ftTypeInfo?.name || 'QLoRA'}, {epochs} rounds. Change only if you know why.</p>
+              </div>
+              {showRecipe ? <ChevronUp className="h-4 w-4 text-muted-foreground" /> : <ChevronDown className="h-4 w-4 text-muted-foreground" />}
+            </button>
+          </Card>
+          {showRecipe && (<div className="space-y-4 md:space-y-5">
           {/* Training Mode (SFT / GRPO) — hidden for VLM (VLM always uses SFT) */}
           {!isVLM && <Card className="animate-fade-in-up stagger-2 relative overflow-hidden">
             <div className="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-cyan-500 via-cyan-500/60 to-transparent" />
@@ -648,139 +823,7 @@ export function FinetunePanel({ onSwitchTab }: FinetunePanelProps) {
             </CardContent>
           </Card>
 
-          {/* Dataset Selection */}
-          <Card className="animate-fade-in-up stagger-3 relative overflow-hidden">
-            <div className="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-primary via-primary/60 to-transparent" />
-            <CardHeader className="border-b border-white/[0.06]">
-              <CardTitle className="text-sm flex items-center gap-2">
-                <div className="h-7 w-7 rounded-lg bg-primary/10 flex items-center justify-center">
-                  <Database className="h-3.5 w-3.5 text-primary" />
-                </div>
-                Dataset
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="p-6 md:p-7 pt-6 space-y-4">
-              <div>
-                <label className="text-[10px] font-semibold text-muted-foreground mb-2.5 block uppercase tracking-wider">Training Dataset</label>
-                <NexusSelect
-                  value={selectedDataset}
-                  onChange={v => setSelectedDataset(v)}
-                  icon={<Database className="h-4 w-4" />}
-                  placeholder="Select a dataset"
-                  maxHeight={280}
-                  options={allDatasetOptions}
-                  disabled={running}
-                />
-              </div>
-              {/* HuggingFace Dataset ID input — shown when 'huggingface' selected */}
-              {selectedDataset === 'huggingface' && (
-                <div className="space-y-2.5">
-                  <label className="text-[10px] font-semibold text-muted-foreground mb-2.5 block uppercase tracking-wider">HuggingFace Dataset ID</label>
-                  <Input
-                    placeholder="e.g. HuggingFaceH4/ultrachat_200k"
-                    value={hfDatasetId}
-                    onChange={(e) => setHfDatasetId(e.target.value)}
-                    onBlur={() => fetchHFMetadata()}
-                    disabled={running}
-                    className="h-10"
-                  />
-                  {hfLoading && <p className="text-xs text-muted-foreground flex items-center gap-1.5"><Loader2 className="h-3 w-3 animate-spin" /> Fetching dataset info...</p>}
-                  {hfError && <p className="text-xs text-red-400">{hfError}</p>}
-                  {hfMeta && (
-                    <div className="text-xs text-muted-foreground p-3 rounded-xl bg-accent/30 border border-white/[0.06] space-y-1">
-                      <p className="font-semibold text-foreground">{hfMeta.id}</p>
-                      {hfMeta.description && <p className="line-clamp-2">{hfMeta.description.slice(0, 150)}</p>}
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span>{hfMeta.downloads.toLocaleString()} downloads</span>
-                        {hfMeta.hasImages && <Badge variant="outline" className="text-[9px] px-1.5 py-0 text-violet-400 border-violet-500/30">Has Images</Badge>}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Max Samples — shown for VLM models */}
-              {isVLM && selectedDataset && selectedDataset !== 'custom' && (
-                <div>
-                  <label className="text-[10px] font-semibold text-muted-foreground mb-2.5 block uppercase tracking-wider">
-                    Max Samples
-                    <span className="text-muted-foreground/50 normal-case tracking-normal ml-1 font-normal">0 = use all</span>
-                  </label>
-                  <Input
-                    type="number"
-                    value={maxSamples}
-                    onChange={(e) => setMaxSamples(Number(e.target.value))}
-                    min={0}
-                    disabled={running}
-                    className="h-10"
-                  />
-                </div>
-              )}
-
-              <div>
-                <label className="text-[10px] font-semibold text-muted-foreground mb-2.5 block uppercase tracking-wider">
-                  Or Upload Custom Dataset
-                  <span className="text-muted-foreground/50 normal-case tracking-normal ml-1 font-normal">.json / .jsonl</span>
-                </label>
-                <div className="flex gap-2">
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept=".json,.jsonl"
-                    onChange={handleUploadDataset}
-                    className="hidden"
-                    disabled={running}
-                  />
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={running || uploading}
-                    className="flex-1"
-                  >
-                    {uploading ? (
-                      <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                    ) : (
-                      <Upload className="h-4 w-4 mr-2" />
-                    )}
-                    {uploading ? 'Uploading...' : 'Upload'}
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setShowSyntheticEditor(true)}
-                    disabled={running}
-                    className="flex-1 text-violet-400 border-violet-500/20 hover:border-violet-500/40 hover:bg-violet-500/5"
-                  >
-                    <Wand2 className="h-4 w-4 mr-2" />
-                    Generate with AI
-                  </Button>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          {/* Synthetic Data Editor */}
-          {showSyntheticEditor && (
-            <Card className="animate-fade-in-up relative overflow-hidden">
-              <div className="absolute top-0 left-0 right-0 h-px bg-gradient-to-r from-violet-500 via-violet-500/60 to-transparent" />
-              <CardContent className="p-5">
-                <SyntheticDataEditor
-                  onSave={(datasetPath, name, format, samples) => {
-                    setUploadedDatasets(prev => [...prev, {
-                      id: datasetPath,
-                      name,
-                      format,
-                      samples,
-                    }]);
-                    setSelectedDataset(datasetPath);
-                    setShowSyntheticEditor(false);
-                  }}
-                  onClose={() => setShowSyntheticEditor(false)}
-                />
-              </CardContent>
-            </Card>
-          )}
+          </div>)}
 
           {/* Advanced Config */}
           <Card className="animate-fade-in-up stagger-4 relative overflow-hidden">
@@ -893,27 +936,31 @@ export function FinetunePanel({ onSwitchTab }: FinetunePanelProps) {
             )}
           </Card>
 
-          {/* Start / Stop Button */}
-          {running ? (
-            <Button
-              size="lg"
-              onClick={stopFinetuning}
-              className="w-full bg-red-600 hover:bg-red-700 border-0 text-white px-8 h-12"
-            >
-              <Square className="h-4 w-4 mr-2" />
-              Stop Training
-            </Button>
-          ) : !done && (
-            <Button
-              size="lg"
-              onClick={startFinetuning}
-              disabled={!canStart}
-              className="w-full nexus-gradient border-0 text-white px-8 h-12"
-            >
-              <Play className="h-4 w-4 mr-2" />
-              Start Finetuning
-            </Button>
-          )}
+          {/* Start / Stop (stays in view while you scroll) */}
+          <div data-tour="ft-start" id="ft-step-start" className={`sticky bottom-3 z-30 rounded-2xl border border-white/10 bg-card/95 p-3 shadow-2xl backdrop-blur ${flash('start')}`}>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="min-w-0 flex-1 text-sm" aria-live="polite">
+                {running ? (
+                  <span className="font-medium text-primary">Training… {Math.round(progress * 100)}%</span>
+                ) : done ? (
+                  <span className="font-medium text-emerald-400">Finished — see the result on the right</span>
+                ) : nextStep ? (
+                  <button className="text-left text-amber-300 hover:underline" onClick={() => scrollToStep(nextStep.id)}>Next: {nextStep.text} →</button>
+                ) : (
+                  <span className="text-muted-foreground"><span className="font-semibold text-foreground">{selectedModelInfo?.name}</span> will learn from <span className="font-semibold text-foreground">{datasetLabel}</span></span>
+                )}
+              </div>
+              {running ? (
+                <Button size="lg" onClick={stopFinetuning} className="h-11 bg-red-600 px-6 text-white hover:bg-red-700 border-0">
+                  <Square className="mr-2 h-4 w-4" /> Stop
+                </Button>
+              ) : !done && (
+                <Button size="lg" onClick={() => startFinetuning()} disabled={!canStart || (engine ? !engine.ready : false)} className="nexus-gradient h-11 border-0 px-6 text-white">
+                  <Play className="mr-2 h-4 w-4" /> Start training
+                </Button>
+              )}
+            </div>
+          </div>
         </div>
 
         {/* Right: Progress & Output */}
@@ -1004,14 +1051,20 @@ export function FinetunePanel({ onSwitchTab }: FinetunePanelProps) {
                 <div className="h-16 w-16 rounded-2xl bg-gradient-to-br from-violet-500/20 to-violet-500/5 shadow-sm shadow-violet-500/10 flex items-center justify-center mx-auto mb-5">
                   <Sparkles className="h-7 w-7 text-violet-400" />
                 </div>
-                <h2 className="text-lg font-bold mb-2">Configure & Start</h2>
-                <p className="text-sm text-muted-foreground mb-4 leading-relaxed max-w-sm mx-auto">
-                  Select a model and dataset, configure training parameters, then start finetuning.
-                  Training progress, loss metrics, and logs will appear here in real-time.
-                </p>
-                {!selectedModel && (
-                  <p className="text-[10px] text-muted-foreground/60">Select a model to get started</p>
-                )}
+                <h2 className="text-lg font-bold mb-1">Teach your model something new</h2>
+                <p className="text-sm text-muted-foreground mb-5 leading-relaxed max-w-sm mx-auto">Three quick steps. Progress, a live loss chart and logs will appear here.</p>
+                <ol className="mx-auto max-w-sm space-y-2 text-left text-sm">
+                  {[
+                    ['Pick a model', 'The AI you want to improve.'],
+                    ['Add your data', 'Examples of good answers — let the AI write them.'],
+                    ['Press Start training', 'It runs on this server; you can leave and come back.'],
+                  ].map(([t, d], i) => (
+                    <li key={t} className="flex items-start gap-3 rounded-xl bg-white/[0.03] px-3 py-2.5">
+                      <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/15 text-xs font-bold text-primary">{i + 1}</span>
+                      <span><span className="font-semibold">{t}</span><span className="block text-xs text-muted-foreground">{d}</span></span>
+                    </li>
+                  ))}
+                </ol>
               </CardContent>
             </Card>
           )}
@@ -1174,7 +1227,7 @@ export function FinetunePanel({ onSwitchTab }: FinetunePanelProps) {
                 </div>
                 <p className="text-sm text-destructive font-medium mb-1">Finetuning Failed</p>
                 <p className="text-xs text-muted-foreground mb-5">{error}</p>
-                <Button onClick={startFinetuning} disabled={!canStart}>
+                <Button onClick={() => startFinetuning()} disabled={!canStart}>
                   <RotateCcw className="h-4 w-4 mr-2" />
                   Retry Finetuning
                 </Button>

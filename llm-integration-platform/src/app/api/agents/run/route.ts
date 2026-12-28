@@ -4,6 +4,8 @@ import { AgentRunRequest } from '@/lib/types';
 import { getUserFromRequest } from '@/lib/auth';
 import { getAgentState, resetAgentState, pushAgentEvent } from '@/lib/agent-state';
 import { scoreAllModels } from '@/lib/model-scoring';
+import { normalizeTaskProfile, taskToPrefs } from '@/lib/task-profile';
+import { getOwnedDevice } from '@/lib/device-registry';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
@@ -13,6 +15,13 @@ export async function POST(req: NextRequest) {
   const userId = user?.userId || 'default';
   const body = await req.json() as AgentRunRequest;
   const { device, feedback, previousMessages } = body;
+  const task = normalizeTaskProfile(body.task);
+  // A registered device's measured profile (if the user picked one) drives the safety checks.
+  const registered = device?.deviceId ? getOwnedDevice(device.deviceId, userId) : null;
+  if (device?.deviceId && !registered) {
+    return new Response(JSON.stringify({ error: 'Device not found' }), { status: 404 });
+  }
+  const deviceProfile = registered?.profile;
 
   if (!device?.deviceName || !device?.ramGB || !device?.storageGB || !device?.deviceType) {
     return new Response(JSON.stringify({ error: 'Missing required device fields' }), { status: 400 });
@@ -28,12 +37,13 @@ export async function POST(req: NextRequest) {
     freshState.startTime = Date.now();
     freshState.runId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
-    const options = feedback || previousMessages
-      ? { feedback, previousMessages }
+    const options = feedback || previousMessages || task || deviceProfile
+      ? { feedback, previousMessages, task, deviceProfile, deviceId: registered?.id }
       : undefined;
 
     // Pre-compute model scores for this device
-    const scoredModels = scoreAllModels(device);
+    const prefs = taskToPrefs(task);
+    const scoredModels = scoreAllModels(device, prefs.useCase, prefs);
     const topModels = scoredModels.slice(0, 10).map(m => ({
       modelName: m.modelName,
       compositeScore: m.compositeScore,

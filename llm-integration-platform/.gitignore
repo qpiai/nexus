@@ -54,3 +54,11 @@ next-env.d.ts
 /public/*.dmg
 /public/*.exe
 /public/*.deb
+
+# locally built client apps served at /releases
+/releases/
+
+# deploy slots (scripts/deploy.sh)
+.next-a/
+.next-b/
+.next-slot

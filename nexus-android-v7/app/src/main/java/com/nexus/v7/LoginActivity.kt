@@ -40,6 +40,7 @@ class LoginActivity : AppCompatActivity() {
                     prefs.edit()
                         .putString("server_url", url)
                         .putString("auth_token", pairingToken)
+                        .remove("device_token")
                         .apply()
                     goToMain()
                 }
@@ -51,10 +52,10 @@ class LoginActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences("nexus_v7", Context.MODE_PRIVATE)
 
-        // Auto-login: if we have a saved token, validate and proceed
+        // Auto-login: if we have a saved token, validate and proceed (skipped when the person chose "Sign in again")
         val savedUrl = prefs.getString("server_url", null)
         val savedToken = prefs.getString("auth_token", null)
-        if (savedUrl != null && savedToken != null) {
+        if (savedUrl != null && savedToken != null && !intent.getBooleanExtra("relogin", false)) {
             tryAutoLogin(savedUrl, savedToken)
             return
         }
@@ -76,13 +77,17 @@ class LoginActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER; setPadding(0, dp(16), 0, 0)
             })
         }
-        setContentView(loading)
+        setContentView(loading); com.nexus.v7.core.Ui.insets(this, loading)
 
         scope.launch {
             val client = NexusApiClient(url)
             client.setAuthToken(token)
-            val valid = try { client.isAuthenticated() } catch (_: Exception) { false }
-            if (valid) {
+            // Only a rejected login means "sign in again". A server that is simply unreachable right now (phone
+            // offline, server restarting) used to be treated the same way, which deleted the saved login and made
+            // people sign in again after every outage. Now the app opens, keeps the login, and keeps reconnecting.
+            val state = try { client.authState() } catch (_: Exception) { NexusApiClient.AuthState.UNREACHABLE }
+            if (state == NexusApiClient.AuthState.UNREACHABLE) { goToMain(); return@launch }
+            if (state == NexusApiClient.AuthState.OK) {
                 // Fetch user info
                 val user = try { client.getMe() } catch (_: Exception) { null }
                 if (user != null) {
@@ -253,7 +258,7 @@ class LoginActivity : AppCompatActivity() {
         })
 
         root.addView(container)
-        setContentView(root)
+        setContentView(root); com.nexus.v7.core.Ui.insets(this, root, ime = true)
     }
 
     private fun doLogin() {
@@ -286,6 +291,7 @@ class LoginActivity : AppCompatActivity() {
                         .putString("user_email", response.user?.email ?: email)
                         .putString("user_role", response.user?.role ?: "user")
                         .remove("offline_mode")
+                        .remove("device_token")
                         .apply()
 
                     goToMain()
@@ -307,7 +313,10 @@ class LoginActivity : AppCompatActivity() {
     }
 
     private fun goToMain() {
-        startActivity(Intent(this, MainActivity::class.java))
+        // A new sign-in or address: connect with it right away (no app restart needed).
+        com.nexus.v7.core.ConnectionManager.settingsChanged()
+        com.nexus.v7.ConnectionService.sync(this)
+        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
         finish()
     }
 
